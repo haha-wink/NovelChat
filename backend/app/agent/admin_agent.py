@@ -345,6 +345,14 @@ def _role_reply(api_key: str, member: dict, task: str, notes: str,
     return str(getattr(response, "content", "") or "").strip()
 
 
+def _bpm_hint(text: str) -> float:
+    """从需求里认 BPM（"154 BPM" / "154BPM"），认不出来返回 0。"""
+    import re as _re
+
+    match = _re.search(r"(\d{2,3})\s*(?:bpm|BPM|拍/分|每分钟)", str(text or ""))
+    return float(match.group(1)) if match else 0.0
+
+
 def _section_hint(text: str) -> str:
     """从需求里认「主歌 / 副歌」：认不出来交给引擎，认出来只渲这一段。"""
     body = str(text or "")
@@ -455,6 +463,7 @@ def _story_tool(
         conversation_id=conversation_id,
         renderer="story",
         images=images,
+        bpm=_bpm_hint(f"{prompt} {notes}"),
     )
     return {
         "ok": bool(job.get("id")),

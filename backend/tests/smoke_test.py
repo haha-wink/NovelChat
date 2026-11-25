@@ -2743,6 +2743,24 @@ def story_mv_checks() -> None:
               "data:image/jpeg;base64," in js or "data:image/png;base64," in js,
               js[:60])
 
+    # 154 BPM 打拍
+    bpm_js = story_gen.build_scene(story, bpm=154)
+    check("剧情：154 BPM 会写进渲染脚本", "const BPM = 154" in bpm_js, bpm_js[:60])
+    check("剧情：画面上有按拍呼吸的脉冲", "const BEAT = BPM > 0" in bpm_js, "")
+
+    # LRC 里的制作信息不算歌词
+    from skills.work.animation import engine as animation_engine2
+
+    parsed = animation_engine2.parse_lrc(
+        "[00:00.00]小镇姑娘 - 陶喆 (David Zee Tao)\n"
+        "[00:00.50]词：陶喆\n"
+        "[00:01.00]编曲：吴庆隆\n"
+        "[00:25.00]还记得多年前跟你手牵手\n"
+    )
+    check("歌词：制作信息行会被过滤",
+          [item["text"] for item in parsed] == ["还记得多年前跟你手牵手"],
+          str([item["text"] for item in parsed]))
+
     # 模式隔离：聊天模式不出现工作模式的动画/剧情技能
     import skills as skills_mod
 

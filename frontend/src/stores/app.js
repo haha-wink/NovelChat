@@ -1237,6 +1237,23 @@ async function pickLyricsFile(file) {
   }
 }
 
+async function pickStoryboardFile(file) {
+  if (!file) return
+  const suffix = String(file.name || '').toLowerCase()
+  if (!['.png', '.jpg', '.jpeg', '.webp'].some((item) => suffix.endsWith(item))) {
+    alert('分镜图只支持 png / jpg / webp')
+    return
+  }
+  try {
+    const info = await uploadAsset(file, 'storyboard')
+    pendingAssets.value.push({
+      kind: 'storyboard', path: info.path, name: info.name
+    })
+  } catch (failure) {
+    alert(failure.message)
+  }
+}
+
 async function pickAudioFile(file) {
   if (!file) return
   lyricForm.message = ''
@@ -2167,6 +2184,7 @@ const state = {
   lyricForm,
   pickLyricsFile,
   pickAudioFile,
+  pickStoryboardFile,
   startLyricJob,
   confirmTask,
   deleteTask,

@@ -174,6 +174,22 @@
         </div>
 
         <div class="chat-input-box">
+          <label
+            v-if="mode === 'work'"
+            for="group-storyboard-upload"
+            class="upload-btn"
+            title="分镜图（剧情 MV：一句歌词一张，可多选）"
+          >
+            🖼
+            <input
+              id="group-storyboard-upload"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+              @change="onStoryboardSelect"
+            />
+          </label>
           <label for="group-file-upload" class="upload-btn" title="上传图片（可选）">
             📎
             <input
@@ -201,7 +217,7 @@
         </div>
         <div v-if="pendingAssets.length" class="pending-assets">
           <span v-for="(asset, index) in pendingAssets" :key="index" class="pending-asset">
-            {{ asset.kind === 'lyrics' ? '📄' : '🎵' }} {{ asset.name }}
+            {{ asset.kind === 'lyrics' ? '📄' : (asset.kind === 'storyboard' ? '🖼' : '🎵') }} {{ asset.name }}
           </span>
         </div>
         <p class="footer-text">
@@ -377,6 +393,7 @@ const {
   lyricForm,
   pickLyricsFile,
   pickAudioFile,
+  pickStoryboardFile,
   startLyricJob,
   confirmTask,
   deleteTask,
@@ -476,6 +493,12 @@ const STAGE_LABELS = {
   encode: '编码',
   done: '完成',
   failed: '失败'
+}
+
+function onStoryboardSelect(event) {
+  const files = Array.from(event.target.files || [])
+  for (const file of files) pickStoryboardFile(file)
+  event.target.value = ''
 }
 
 function stageLabel(job) {

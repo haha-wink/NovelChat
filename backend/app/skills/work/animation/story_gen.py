@@ -54,6 +54,8 @@ _JS = r"""
   };
 
   const SCENES = __SCENES__;
+  const BPM = __BPM__;
+  const BEAT = BPM > 0 ? 60 / BPM : 0;
   const IMAGE_DATA = __IMAGES__;
   const IMG_OBJS = [];
   IMAGE_DATA.forEach((uri, index) => {
@@ -412,6 +414,14 @@ _JS = r"""
   shots(SCENES.map((S, i) => [S.t, (t, lt, dur) => {
     const draw = DRAW[S.kind] || station;
     draw(S, t, lt, dur);
+    // 按 BPM 打拍：每拍一次轻呼吸，画面跟着 154 BPM 走
+    if (BEAT > 0) {
+      const phase = (t % BEAT) / BEAT;
+      const k = Math.pow(1 - phase, 6);
+      noStroke();
+      fill(232, 241, 248, 22 * k);
+      rect(0, 0, W, H);
+    }
   }]));
 })();
 """
@@ -512,12 +522,18 @@ def _image_data_uris(paths: list[str]) -> list[str]:
     return uris
 
 
-def build_scene(story: list[dict], images: list[str] | None = None) -> str:
+def build_scene(
+    story: list[dict], images: list[str] | None = None, bpm: float = 0.0
+) -> str:
     """把分镜渲染成 generated.js 源码；``images`` 是 data URI 列表。"""
     payload = _scenes_js(story)
     files = json.dumps(images or [], ensure_ascii=False)
     # JS 里用单引号字符串，JSON 里的双引号在这里同样合法
-    return _JS.replace("__SCENES__", payload).replace("__IMAGES__", files)
+    return (
+        _JS.replace("__SCENES__", payload)
+        .replace("__IMAGES__", files)
+        .replace("__BPM__", json.dumps(float(bpm or 0)))
+    )
 
 
 _STUDIO_DEMO = re.compile(r'<script\s+src="src/scenes/demo\.js"\s*>\s*</script>')
@@ -526,7 +542,7 @@ _STUDIO_GEN = '<script src="src/scenes/generated.js"></script>'
 
 def install(
     project: Path, story: list[dict], *, style: str = "ink",
-    images: list[str] | None = None,
+    images: list[str] | None = None, bpm: float = 0.0,
 ) -> dict:
     """把剧情分镜写进模板：generated.js + 换掉 studio.html 的 demo.js。
 
@@ -555,7 +571,7 @@ def install(
                 continue
     payload = _image_data_uris(copied)
     target = scenes / "generated.js"
-    target.write_text(build_scene(story, payload), encoding="utf-8")
+    target.write_text(build_scene(story, payload, bpm=bpm), encoding="utf-8")
 
     studio = Path(project) / "studio.html"
     replaced = False

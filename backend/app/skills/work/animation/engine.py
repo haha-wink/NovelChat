@@ -613,6 +613,7 @@ def _run_job(job_id: str) -> None:
                 info = story_gen.install(
                     project, story, style=style,
                     images=list(job.get("images") or []),
+                    bpm=float(job.get("bpm") or 0),
                 )
                 story_done = True
                 logger.info("剧情分镜：%d 个（%s），图片分镜 %d 张",
@@ -737,6 +738,7 @@ def create_job(
     conversation_id: str = "",
     renderer: str = "",
     images: Optional[list[str]] = None,
+    bpm: float = 0.0,
 ) -> dict:
     """起一个渲染任务，立刻返回（渲染在后台线程）。"""
     job_id = f"anim_{uuid.uuid4().hex[:12]}"
@@ -769,6 +771,8 @@ def create_job(
         "renderer": str(renderer or ""),
         #: 用户自己的分镜图（按顺序对应歌词句；不给就按事件画剪影）
         "images": [str(path) for path in (images or []) if str(path or "").strip()],
+        #: 节拍（154 = 每拍 0.3896s）：剧情镜头按这个做呼吸/切点脉冲
+        "bpm": float(bpm or 0),
         #: 需求指纹 + 这是第几次：连续相似时提示 agent 换思路，而不是重做一遍
         "fingerprint": fingerprint,
         "repeat_count": previous + 1,
@@ -1808,6 +1812,27 @@ _LRC_OFFSET = re.compile(r"\[offset:\s*(-?\d+)\]", re.IGNORECASE)
 _LRC_META = re.compile(r"^\[(ti|ar|al|by|re|ve|offset):", re.IGNORECASE)
 
 
+#: 歌词文件里混进来的制作信息（词：陶喆 / 编曲：… / 歌名 - 歌手），不是歌词
+_LYRIC_CREDIT = re.compile(
+    r"^(作词|作曲|编曲|制作人|制作|演唱|原唱|词|曲|吉他|贝斯|鼓|和声|录音|混音|"
+    r"母带|发行|出品|监制|统筹|策划|专辑|歌手)\s*[:：]"
+)
+_LYRIC_TITLE = re.compile(r"^.{1,24}\s[-–—]\s.{1,40}$")
+
+
+def _is_credit_line(text: str) -> bool:
+    body = str(text or "").strip()
+    if not body:
+        return True
+    if _LYRIC_CREDIT.match(body):
+        return True
+    # 「歌名 - 歌手」这种标题行：短、没有句读、恰有一个破折号
+    return bool(
+        _LYRIC_TITLE.match(body)
+        and "，" not in body and "," not in body and "。" not in body
+    )
+
+
 def parse_lrc(text: str) -> list[dict]:
     """解析 LRC，返回 [{start, text}]（按时间排序）。
 
@@ -1841,6 +1866,8 @@ def parse_lrc(text: str) -> list[dict]:
             rest = rest[found.end():]
 
         content = rest.strip()
+        if content and _is_credit_line(content):
+            continue
         if not stamps:
             if content:
                 untimed.append({"start": None, "text": content})
