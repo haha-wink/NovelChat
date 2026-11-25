@@ -53,6 +53,9 @@ _JS = r"""
     glass: '#0e151d'
   };
 
+  const CAST = __CAST__;
+__CAST_JS__
+
   const SCENES = __SCENES__;
   const BPM = __BPM__;
   const BEAT = BPM > 0 ? 60 / BPM : 0;
@@ -197,8 +200,13 @@ _JS = r"""
     const lampX = S.train === 'arrive' ? tx + tw - 10 : tx + 10;
     ellipse(lampX, H * 0.55, 40, 40);
 
-    // 女主站在站台（靠右，别和车身叠在一起）
-    figure(W * 0.80, H * 0.705 + Math.sin(t * 1.2) * 2, H * 0.25, true, true);
+    // 主角站在站台（靠右，别和车身叠在一起）：角色卡优先，没有就退回剪影
+    const c = castPick(S.char === 'male' ? 'male' : 'female');
+    const sway = Math.sin(t * 1.2) * 2;
+    if (!(c && castFigure(c, W * 0.80, H * 0.705 + sway, H * 0.034,
+                          { view: 'q', flip: true, aR: .38 }))) {
+      figure(W * 0.80, H * 0.705 + sway, H * 0.25, true, true);
+    }
 
     // 小花瓣飘落
     noStroke(); fill(P.red, 180);
@@ -238,9 +246,16 @@ _JS = r"""
       line(x, y, x - 6, y + 26);
     }
 
-    // 玻璃倒影：女主 + 花（淡一点但能看出来）
-    noStroke(); fill(232, 241, 248, 58);
-    figure(W * 0.46, H * 0.72, H * 0.34, true, true);
+    // 玻璃倒影：角色卡优先（手绘 Clawd），没有就退回剪影
+    const wc = castPick('female');
+    if (wc) {
+      castFigure(wc, W * 0.46, H * 0.72, H * 0.040, { view: 'front', aL: .5 });
+      noStroke(); fill(232, 241, 248, 34);
+      rect(W * 0.145, H * 0.145, W * 0.71, H * 0.64, 8);
+    } else {
+      noStroke(); fill(232, 241, 248, 58);
+      figure(W * 0.46, H * 0.72, H * 0.34, true, true);
+    }
     // 挂在玻璃上的水珠
     fill(232, 241, 248, 90);
     for (let i = 0; i < 18; i++) {
@@ -265,6 +280,10 @@ _JS = r"""
     rect(W * 0.22, H * 0.16, W * 0.56, H * 0.58, 16);
     fill('#16222e');
     rect(W * 0.235, H * 0.175, W * 0.53, H * 0.53, 10);
+
+    // 电视里的主角（小一号，站在屏左下），鱼从她身边游过
+    const tc = castPick('female');
+    if (tc) castFigure(tc, W * 0.33, H * 0.66, H * 0.016, { view: 'front', aR: .85 });
 
     // 屏里的鱼：来回游
     const cx = W * 0.50 + sin(t * 0.9) * W * 0.16;
@@ -523,16 +542,22 @@ def _image_data_uris(paths: list[str]) -> list[str]:
 
 
 def build_scene(
-    story: list[dict], images: list[str] | None = None, bpm: float = 0.0
+    story: list[dict], images: list[str] | None = None, bpm: float = 0.0,
+    cast: list[dict] | None = None,
 ) -> str:
     """把分镜渲染成 generated.js 源码；``images`` 是 data URI 列表。"""
+    from . import cast as cast_module
+
     payload = _scenes_js(story)
     files = json.dumps(images or [], ensure_ascii=False)
+    cast_json = cast_module.cast_js(list(cast or []))
     # JS 里用单引号字符串，JSON 里的双引号在这里同样合法
     return (
         _JS.replace("__SCENES__", payload)
         .replace("__IMAGES__", files)
         .replace("__BPM__", json.dumps(float(bpm or 0)))
+        .replace("__CAST_JS__", cast_module.CAST_JS)
+        .replace("__CAST__", cast_json)
     )
 
 
@@ -543,6 +568,7 @@ _STUDIO_GEN = '<script src="src/scenes/generated.js"></script>'
 def install(
     project: Path, story: list[dict], *, style: str = "ink",
     images: list[str] | None = None, bpm: float = 0.0,
+    cast: list[dict] | None = None,
 ) -> dict:
     """把剧情分镜写进模板：generated.js + 换掉 studio.html 的 demo.js。
 
@@ -571,7 +597,7 @@ def install(
                 continue
     payload = _image_data_uris(copied)
     target = scenes / "generated.js"
-    target.write_text(build_scene(story, payload, bpm=bpm), encoding="utf-8")
+    target.write_text(build_scene(story, payload, bpm=bpm, cast=cast), encoding="utf-8")
 
     studio = Path(project) / "studio.html"
     replaced = False

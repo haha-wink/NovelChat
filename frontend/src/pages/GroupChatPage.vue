@@ -301,6 +301,15 @@
                 </button>
               </div>
               <div class="task-meta">
+                <template v-if="job.stage === 'awaiting_confirmation'">
+                  <button class="task-review" @click="openReview(job)">看分镜/试片</button>
+                  <button
+                    class="task-confirm"
+                    :disabled="taskPanel.busy === job.id"
+                    title="确认后渲全片（24 小时不确认会自动清理）"
+                    @click="confirmJob(job.id)"
+                  >确认出片</button>
+                </template>
                 <span
                   class="task-stage"
                   :class="{
@@ -323,6 +332,48 @@
           </p>
         </div>
       </aside>
+
+      <!-- 分镜/试片确认：剧情 MV 卡在这里，用户看画面再决定渲不渲全片 -->
+      <div v-if="review.open" class="review-mask" @click.self="closeReview">
+        <div class="review-card">
+          <header class="review-head">
+            <div>
+              <strong>分镜与试片</strong>
+              <span class="review-title">{{ review.job?.prompt || '' }}</span>
+            </div>
+            <div class="review-tools">
+              <a
+                v-if="review.job"
+                :href="`/api/animation/${review.job.id}/storyboard`"
+                target="_blank"
+                rel="noreferrer"
+              >新窗口打开分镜</a>
+              <button class="review-close" @click="closeReview">×</button>
+            </div>
+          </header>
+          <div class="review-body">
+            <div class="review-figure">
+              <img
+                v-if="review.job && review.job.has_preview"
+                class="review-sheet"
+                :src="`/api/animation/${review.job.id}/preview?v=${review.stamp}`"
+                alt="试片：4 张接触片"
+              />
+              <p v-else class="review-empty">还没有试片图（任务可能还在渲）</p>
+            </div>
+            <pre class="review-text">{{ review.text || '正在读分镜…' }}</pre>
+          </div>
+          <footer class="review-foot">
+            <span class="review-tip">不满意就直接在群里说改哪一句，不用在这里改。</span>
+            <button class="review-cancel" @click="closeReview">再改改</button>
+            <button
+              class="primary"
+              :disabled="!review.job || taskPanel.busy === review.job.id"
+              @click="confirmReview"
+            >确认出片</button>
+          </footer>
+        </div>
+      </div>
     </main>
 </template>
 
@@ -488,7 +539,7 @@ const STAGE_LABELS = {
   queued: '排队中',
   scaffold: '搭项目',
   storyboard: '写分镜',
-  awaiting_confirmation: '等确认',
+  awaiting_confirmation: '等确认出片',
   render: '逐帧渲染',
   encode: '编码',
   done: '完成',
@@ -513,20 +564,50 @@ const currentConversationTitle = computed(() => {
 
 //: 任务按状态分组：进行中 / 已完成 / 失败，不再一锅炖
 const taskBuckets = computed(() => {
+  const awaiting = []
   const active = []
   const done = []
   const failed = []
   for (const job of taskPanel.jobs) {
     if (job.stage === 'failed') failed.push(job)
     else if (job.stage === 'done') done.push(job)
+    else if (job.stage === 'awaiting_confirmation') awaiting.push(job)
     else active.push(job)
   }
   return [
+    { key: 'awaiting', label: '待确认', jobs: awaiting },
     { key: 'active', label: '进行中', jobs: active },
     { key: 'done', label: '已完成', jobs: done },
     { key: 'failed', label: '失败', jobs: failed }
   ].filter((bucket) => bucket.jobs.length)
 })
+
+//: 分镜/试片预览弹层：剧情 MV 渲全片前先让人看画面
+const review = ref({ open: false, job: null, text: '', stamp: Date.now() })
+
+async function openReview(job) {
+  review.value = { open: true, job, text: '', stamp: Date.now() }
+  try {
+    const response = await fetch(`/api/animation/${job.id}/storyboard`)
+    review.value.text = response.ok ? await response.text() : '分镜还没生成好，稍后再看。'
+  } catch (error) {
+    review.value.text = `读分镜失败：${error?.message || error}`
+  }
+}
+
+function closeReview() {
+  review.value = { open: false, job: null, text: '', stamp: Date.now() }
+}
+
+async function confirmJob(jobId) {
+  await confirmTask(jobId)
+  closeReview()
+}
+
+async function confirmReview() {
+  if (!review.value.job) return
+  await confirmJob(review.value.job.id)
+}
 
 //: 「＋素材」展开状态（默认收起，任务卡只露名称 + 画质）
 const lyricAttachOpen = ref(false)

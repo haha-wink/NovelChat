@@ -435,6 +435,34 @@ def _render_once(job_id: str, project: Path, cmd: list[str], timeout: int) -> tu
     return process.returncode or 0, "\n".join(lines)
 
 
+def _render_sheet(job_id: str, project: Path, duration: float) -> Path:
+    """渲 4 张接触片当「试片」：用户在任务栏确认后才渲全片。"""
+    node = _which("node")
+    if not node:
+        raise RuntimeError("没有 node，无法生成试片")
+    chrome = _find_chrome()
+    span = max(1.0, float(duration or 10))
+    times = [round(span * k, 2) for k in (0.12, 0.37, 0.62, 0.87)]
+    out = project / "out" / "check" / "sheet.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        node, "render.mjs",
+        "--sheet=" + ",".join(f"{value:.2f}" for value in times),
+        "--cols=4", "--w=560",
+        "--out=" + out.relative_to(project).as_posix(),
+    ]
+    if chrome:
+        cmd.append(f"--chrome={chrome}")
+    _touch(job_id, STAGE_STORYBOARD, note="渲染试片（4 张接触片）")
+    code, output = _render_once(job_id, project, cmd, 900)
+    if code != 0 or not out.is_file():
+        raise RuntimeError(f"试片渲染失败：{(output or '')[-300:]}")
+    folder = Path(str((job_status(job_id) or {}).get("dir") or project.parent))
+    target = folder / "preview.jpg"
+    shutil.copyfile(out, target)
+    return target
+
+
 def _real_render(job_id: str, project: Path) -> str:
     """真渲染：调技能包里的 render.mjs。失败重试一次（headless 偶尔会崩）。"""
     node = _which("node")
@@ -551,40 +579,69 @@ def _run_job(job_id: str) -> None:
             template = skill_dir() / "template"
             if not template.exists():
                 raise RuntimeError(f"技能包模板不存在：{template}")
-            if project.exists():
-                shutil.rmtree(project, ignore_errors=True)
-            shutil.copytree(template, project)
+            reuse = (project.exists() and (project / "studio.html").is_file()
+                     and bool(job.get("gate_passed")))
+            if reuse:
+                # 用户确认分镜后续跑：项目、node_modules、场景代码都还在，别重搭
+                logger.info("续跑：复用已搭好的项目 %s", project)
+            else:
+                if project.exists():
+                    shutil.rmtree(project, ignore_errors=True)
+                shutil.copytree(template, project)
 
-        # 分镜文件：技能包要求先写下来（歌词 MV 还要人确认）
+        # 分镜：剧情 MV 走 storyboard_gen（逐句表 + 角色卡），其它任务写一份简表
+        try:
+            from . import cast as cast_module
+            from . import storyboard_gen as board_gen
+        except ImportError:  # pragma: no cover - 单独跑脚本
+            import skills.work.animation.cast as cast_module
+            import skills.work.animation.storyboard_gen as board_gen
+
         _touch(job_id, STAGE_STORYBOARD)
-        storyboard = Path(job["dir"]) / "STORYBOARD.md"
-        lyric_lines = [text for _s, _e, text in _lyric_timeline(job)[0]]
-        if not lyric_lines:
-            lyric_lines = _lyric_lines(job)
-        if lyric_lines:
-            table = "\n".join(
-                f"| {index * 3:.0f}–{index * 3 + 3:.0f}s | {line} | （待填画面） |"
-                for index, line in enumerate(lyric_lines)
+        storyboard_dir = Path(job["dir"])
+        storyboard_md = storyboard_dir / "STORYBOARD.md"
+        cast_list: list[dict] = []
+        shelf_id = str(job.get("shelf_id") or "") or cast_module.resolve_shelf(
+            str(job.get("conversation_id") or ""))
+        is_story = str(job.get("renderer") or "") == "story"
+        if is_story:
+            # 角色卡：书架里的主角，整片复用同一套 Clawd 配色/道具
+            cast_list = cast_module.build_cast(shelf_id, str(job.get("prompt") or ""))
+            (storyboard_dir / "cast.json").write_text(
+                json.dumps(cast_list, ensure_ascii=False, indent=2), encoding="utf-8")
+            board = board_gen.load(storyboard_dir)
+            if not board or not board.get("rows"):
+                board = board_gen.build(
+                    _lyric_timeline(job)[0],
+                    prompt=str(job.get("prompt") or ""),
+                    style=str(job.get("style") or "watercolor"),
+                    cast=cast_list,
+                    images=list(job.get("images") or []),
+                    bpm=float(job.get("bpm") or 0),
+                    duration=float(job.get("duration") or 0),
+                    use_llm=(caps["renderer"] != "fake"),
+                )
+            board_gen.save(storyboard_dir, board)
+            logger.info(
+                "分镜：%d 句，角色 %s", len(board.get("rows") or []),
+                "、".join(item.get("name") or "" for item in cast_list) or "无",
             )
-            storyboard.write_text(
-                "# 分镜（草稿）\n\n"
-                f"- 需求：{job.get('prompt') or ''}\n"
-                f"- 风格：{style_catalog.style_label(str(job.get('style') or ''))}（{job.get('style') or 'watercolor'}）\n"
-                f"- 歌词：{len(lyric_lines)} 行\n\n"
-                "| 时间 | 歌词 | 画面事件 |\n|------|------|----------|\n"
-                + table + "\n",
-                encoding="utf-8",
-            )
+            _touch(job_id, STAGE_STORYBOARD,
+                   storyboard=str(storyboard_md), cast=len(cast_list))
         else:
-            storyboard.write_text(
-                "# 分镜（草稿）\n\n"
+            lyric_lines = [text for _s, _e, text in _lyric_timeline(job)[0]]
+            if not lyric_lines:
+                lyric_lines = _lyric_lines(job)
+            storyboard_md.write_text(
+                "# 分镜（记录）\n\n"
                 f"- 需求：{job.get('prompt') or ''}\n"
-                f"- 风格：{style_catalog.style_label(str(job.get('style') or ''))}（{job.get('style') or 'watercolor'}）\n"
-                "- 说明：由 animation 技能自动生成，逐镜细节需要人工补充。\n",
+                f"- 风格：{style_catalog.style_label(str(job.get('style') or ''))}"
+                f"（{job.get('style') or 'watercolor'}）\n"
+                f"- 歌词：{len(lyric_lines)} 行\n\n"
+                "由 animation 技能按关键词/段落自动生成；需要逐句剧情请走 story 路线。\n",
                 encoding="utf-8",
             )
-
-        # 自动开渲：分镜写下来只作记录，不再停下来等用户点确认。
+        # 非剧情任务自动开渲；剧情任务的试片门禁在场景装好之后（见下面 gate 段）。
 
         # 歌词 MV：把歌词真正填进模板（不然渲染出来只是模板默认画面）
         lyric_info = _prepare_lyric_project(project, job)
@@ -614,6 +671,7 @@ def _run_job(job_id: str) -> None:
                     project, story, style=style,
                     images=list(job.get("images") or []),
                     bpm=float(job.get("bpm") or 0),
+                    cast=cast_list,
                 )
                 story_done = True
                 logger.info("剧情分镜：%d 个（%s），图片分镜 %d 张",
@@ -672,6 +730,20 @@ def _run_job(job_id: str) -> None:
             job["duration"] = lyric_info["duration"]
             job["clip_start"] = float(lyric_info.get("offset") or 0.0)
 
+        # 分镜门禁：剧情 MV 先渲 4 张接触片，用户确认后才渲全片
+        if (caps["renderer"] != "fake" and bool(job.get("gate"))
+                and not bool(job.get("gate_passed"))):
+            _ensure_node_modules(job_id, project)
+            preview = _render_sheet(
+                job_id, project,
+                float(job.get("duration") or lyric_info.get("duration") or 10),
+            )
+            _touch(job_id, STAGE_AWAITING,
+                   storyboard=str(storyboard_md), preview=str(preview),
+                   note="分镜和试片已出，确认后渲全片")
+            logger.info("任务 %s 停在等确认：%s", job_id, preview)
+            return
+
         _touch(job_id, STAGE_RENDER)
         if caps["renderer"] == "fake":
             video = _fake_render(job_id, project)
@@ -722,6 +794,17 @@ def _normalize_quality(value) -> str:
     return STANDARD_QUALITY
 
 
+def _story_gate(renderer: str, prompt: str) -> bool:
+    """剧情 MV 默认走「分镜 + 试片确认」；用户明说直接出片就不拦。"""
+    if str(renderer or "") != "story":
+        return False
+    try:
+        from . import cast as cast_module
+    except ImportError:  # pragma: no cover - 单独跑脚本
+        return True
+    return not cast_module.skip_gate(str(prompt or ""))
+
+
 def create_job(
     prompt: str,
     *,
@@ -736,6 +819,8 @@ def create_job(
     quality: str = "standard",
     section: str = "",
     conversation_id: str = "",
+    #: 任务属于哪个书架：角色卡（Clawd 造型）从这里取
+    shelf_id: str = "",
     renderer: str = "",
     images: Optional[list[str]] = None,
     bpm: float = 0.0,
@@ -756,9 +841,14 @@ def create_job(
         "user_id": str(user_id or ""),
         #: 属于哪个对话：任务栏按对话隔离，不再全局混在一起
         "conversation_id": str(conversation_id or ""),
+        "shelf_id": str(shelf_id or ""),
         "stage": STAGE_QUEUED,
-        #: 不再等用户手动确认：起任务就直接渲染（confirm 接口保留兼容）
+        #: 剧情 MV 先出分镜 + 试片，用户确认后才渲全片；其它任务直渲
         "requires_confirmation": False,
+        "gate": _story_gate(renderer, prompt),
+        "gate_passed": False,
+        "storyboard": "",
+        "preview": "",
         "dir": str(folder),
         "video": "",
         "error": "",
@@ -808,6 +898,9 @@ def _annotate(job: dict, *, live: bool) -> dict:
     running = stage in RUNNING_STAGES
     job["live"] = live
     job["stale"] = running and not live
+    folder = Path(str(job.get("dir") or ""))
+    job["has_storyboard"] = bool(job.get("dir")) and (folder / "STORYBOARD.md").is_file()
+    job["has_preview"] = bool(job.get("dir")) and (folder / "preview.jpg").is_file()
     return job
 
 
@@ -862,7 +955,9 @@ def list_jobs(limit: int = 20, conversation_id: Optional[str] = None,
                 continue
         stage = str(job.get("stage") or "")
         stale = (stage in RUNNING_STAGES and job_id not in live_ids and age > 1800)
-        abandoned = (stage == STAGE_AWAITING and job_id not in live_ids)
+        # 等确认的任务留 24 小时：用户关掉页面再回来还能确认，别一重启就清掉
+        abandoned = (stage == STAGE_AWAITING and job_id not in live_ids
+                     and age > 24 * 3600)
         old_failed = (stage == STAGE_FAILED and age > 6 * 3600)
         if prune and (stale or abandoned or old_failed):
             logger.info("任务栏自动清理：%s（%s）", job_id, stage)
@@ -898,8 +993,9 @@ def confirm(job_id: str) -> dict:
             live = dict(job)
             _JOBS[job_id] = live
         live["requires_confirmation"] = False
+        live["gate_passed"] = True
         live["stage"] = STAGE_SCAFFOLD
-        live["note"] = "已确认分镜，开始渲染"
+        live["note"] = "已确认分镜，开始渲全片"
         _write_status(live)
     thread = threading.Thread(target=_run_job, args=(job_id,), daemon=True)
     thread.start()
@@ -914,7 +1010,7 @@ _STAGE_LABELS = {
     STAGE_QUEUED: "排队中",
     STAGE_SCAFFOLD: "搭项目",
     STAGE_STORYBOARD: "写分镜",
-    STAGE_AWAITING: "等确认分镜",
+    STAGE_AWAITING: "等确认出片",
     STAGE_RENDER: "逐帧渲染",
     STAGE_ENCODE: "编码视频",
     STAGE_DONE: "完成",
@@ -997,11 +1093,15 @@ def _tool_start(args: dict) -> dict:
         quality=str(args.get("quality") or "standard"),
         section=section,
         conversation_id=conversation_id,
+        shelf_id=str(args.get("shelf_id") or ""),
     )
     label = _STAGE_LABELS.get(job["stage"], job["stage"])
     if job["stage"] == STAGE_FAILED:
         return {"ok": False, "error": job.get("error") or "渲染失败", "job_id": job["id"]}
     text = f"动画已经开做了（任务 {job['id']}，当前：{label}），好了我把成片发你。"
+    if job.get("gate"):
+        text = (f"剧情 MV 已经开做（任务 {job['id']}）：先出分镜和 4 张试片，"
+                "你在任务栏点「看分镜/试片」确认后我再渲全片。")
     if job.get("stuck"):
         text += (f"（同一个需求已经起过 {int(job.get('repeat_count') or 0)} 次，画面很可能不会变："
                  "换个风格 / 换组镜头 / 拆成小段再做，或者明说这次具体要改哪一处，别重复做同款。）")

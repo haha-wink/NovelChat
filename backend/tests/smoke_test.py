@@ -2774,6 +2774,136 @@ def story_mv_checks() -> None:
           getattr(work_pick, "name", "") == "mv_story", str(getattr(work_pick, "name", "")))
 
 
+def cast_checks() -> None:
+    """角色卡 + 真分镜 + 试片门禁：剧情 MV 的主角不能又是剪影。"""
+    import tempfile as _tempfile
+
+    import skills.work.animation.cast as cast_mod
+    import skills.work.animation.engine as animation_engine
+    import skills.work.animation.story_gen as story_gen_mod
+    import skills.work.animation.storyboard_gen as board_mod
+
+    check("角色卡：没有书架就退回空（渲染器用剪影）",
+          cast_mod.build_cast("", "随便") == [])
+    check("角色卡：说「直接出片」跳过试片门禁",
+          cast_mod.skip_gate("直接出片，别问了"))
+
+    shelf_row = _test_shelf("cast")
+    book = None
+    try:
+        book = library.create_book(
+            title="角色卡自检", source_name="c.txt", source_type="txt",
+            text=SAMPLE, shelf_id=shelf_row["id"],
+        )
+        dbmod.insert_character(
+            book_id=book["id"], name="林晚", role="女主角",
+            background="银发少女，穿白裙，发间别着一朵小花",
+            personality=["安静"],
+        )
+        dbmod.insert_character(
+            book_id=book["id"], name="沈砚", role="剑客",
+            background="黑色长发，背一柄长刀，穿黑色风衣",
+            personality=["冷淡"],
+        )
+        dbmod.ensure_shelf_members(shelf_row["id"])
+        cast = cast_mod.build_cast(shelf_row["id"], "女主站在车站，发间有朵小花")
+        names = [item["name"] for item in cast]
+        check("角色卡：从书架成员里取到角色",
+              "林晚" in names and "沈砚" in names, str(names))
+        lead = cast[0]
+        check("角色卡：女主被排到主角位", lead["name"] == "林晚", str(lead.get("name")))
+        check("角色卡：发间小花只给主角",
+              lead["flower"] is True
+              and not any(item["flower"] for item in cast[1:]),
+              str([(item["name"], item["flower"]) for item in cast]))
+        check("角色卡：银发 → 银色调色板",
+              lead["look"]["col"] == "#DCE3EA", str(lead["look"]))
+        check("角色卡：剑客背长刀",
+              any(item["prop"] == "blade" for item in cast[1:]), str(cast))
+        js = cast_mod.cast_js(cast)
+        check("角色卡：能序列化成 JS 常量",
+              "林晚" in js and '"col"' in js, js[:60])
+
+        # 剧情 JS 里主角走 clawd，不再是剪影
+        story = story_gen_mod.build_storyboard(
+            [(0, 3, "第一句"), (3, 6, "第二句"), (6, 9, "第三句"), (9, 12, "第四句")],
+            "女主 小花 锦鲤",
+        )
+        story_js = story_gen_mod.build_scene(story, cast=cast)
+        check("剧情：主角走 clawd 角色绘制（不是剪影）",
+              "castFigure" in story_js and "clawd(" in story_js, story_js[:60])
+        check("剧情：没有残留占位符",
+              "__CAST__" not in story_js and "__CAST_JS__" not in story_js)
+        bare_js = story_gen_mod.build_scene(story)
+        check("剧情：没有角色卡时仍能渲染（退回剪影）",
+              "const CAST = [];" in bare_js and "castFigure" in bare_js)
+    finally:
+        if book:
+            library.delete_book(book["id"])
+        dbmod.delete_shelf(shelf_row["id"])
+
+    # 分镜：逐句表 / 落盘 / 硬边界
+    timeline = [
+        (0, 3, "还记得一年前站在火车站"),
+        (3, 6, "看着自己的悲剧演完"),
+        (6, 9, "听说现在的你成了大经理"),
+        (9, 12, "前途好比闪亮的星星"),
+    ]
+    fake_cast = [{
+        "name": "林晚", "role": "女主角", "gender": "f",
+        "look": {"col": "#DCE3EA", "dk": "#A6B3C2", "lt": "#F5F9FD"},
+        "flower": True, "prop": "",
+    }]
+    board = board_mod.build(
+        timeline, prompt="女主 锦鲤 小花", style="ink",
+        cast=fake_cast, use_llm=False,
+    )
+    check("分镜：每句歌词一行", len(board["rows"]) == 4, str(len(board["rows"])))
+    check("分镜：行里有画面事件与转场",
+          all(row.get("event") and row.get("transition") and row.get("reads")
+              for row in board["rows"]),
+          str(board["rows"][0])[:80])
+    check("分镜：四类事件按顺序铺开",
+          [row["beat"] for row in board["rows"]]
+          == ["station_depart", "window", "tv", "stars"],
+          str([row["beat"] for row in board["rows"]]))
+    board_md = board_mod.markdown(board)
+    check("分镜：文档里有逐句表与固定角色",
+          "## 逐句分镜" in board_md and "林晚" in board_md, board_md[:80])
+    check("分镜：写明渲染器硬边界", "做不到的事" in board_md)
+    with _tempfile.TemporaryDirectory() as raw:
+        folder = pathlib.Path(raw) / "job"
+        paths = board_mod.save(folder, board)
+        loaded = board_mod.load(folder)
+        check("分镜：落盘后能读回",
+              bool(loaded) and len(loaded["rows"]) == 4
+              and pathlib.Path(paths["markdown"]).is_file())
+
+    # 门禁开关
+    check("门禁：剧情任务默认要确认",
+          animation_engine._story_gate("story", "做一个剧情 MV"))
+    check("门禁：说「直接出片」就不拦",
+          not animation_engine._story_gate("story", "直接出片"))
+    check("门禁：氛围动画不拦",
+          not animation_engine._story_gate("", "雨夜车站"))
+
+    # 真起一个剧情任务（假渲染器）：字段 + 分镜落盘
+    job = animation_engine.create_job(
+        "剧情 MV：女主站在车站", renderer="story", background=False,
+        lyrics="还记得一年前站在火车站\n看着自己的悲剧演完", duration=6,
+    )
+    check("任务：剧情任务带 gate 字段",
+          job.get("gate") is True and job.get("gate_passed") is False,
+          f"{job.get('gate')}/{job.get('gate_passed')}")
+    job_dir = pathlib.Path(str(job.get("dir") or ""))
+    check("任务：分镜文件已落盘",
+          (job_dir / "STORYBOARD.md").is_file(), str(job_dir))
+    jobboard = board_mod.load(job_dir)
+    check("任务：分镜 JSON 与文档一致",
+          bool(jobboard)
+          and "逐句分镜" in (job_dir / "STORYBOARD.md").read_text(encoding="utf-8"))
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -7699,6 +7829,7 @@ def main() -> int:
     embedded_lyric_checks()
     style_catalog_checks()
     story_mv_checks()
+    cast_checks()
     task_cleanup_checks()
     asyncio.run(asset_upload_checks())
     asyncio.run(video_route_checks())

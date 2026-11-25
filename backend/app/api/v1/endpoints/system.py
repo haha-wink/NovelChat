@@ -336,6 +336,40 @@ async def animation_video(job_id: str, request: Request, download: int = 0):
     )
 
 
+@router.get("/animation/{job_id}/storyboard")
+async def animation_storyboard(job_id: str):
+    """任务的分镜文档（剧情 MV 先给用户看这个，再决定要不要渲全片）。"""
+    import skills.work.animation.engine as animation_engine
+
+    if not _JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(animation_engine.job_status, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="没有这个任务")
+    path = Path(str(job.get("dir") or "")) / "STORYBOARD.md"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="这个任务还没有分镜")
+    text = await anyio.to_thread.run_sync(path.read_text, "utf-8", "replace")
+    return Response(content=text, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/animation/{job_id}/preview")
+async def animation_preview(job_id: str):
+    """剧情 MV 的试片（4 张接触片拼图），确认分镜前先看这个。"""
+    import skills.work.animation.engine as animation_engine
+
+    if not _JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(animation_engine.job_status, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="没有这个任务")
+    path = Path(str(job.get("dir") or "")) / "preview.jpg"
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="这个任务还没有试片")
+    return FileResponse(path, media_type="image/jpeg",
+                        headers={"Cache-Control": "private, max-age=120"})
+
+
 @router.get("/animation/{job_id}")
 async def animation_job(job_id: str) -> dict:
     import skills.work.animation.engine as animation_engine

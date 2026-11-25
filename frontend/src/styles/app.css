@@ -1477,3 +1477,177 @@ body.resizing-task {
 .admin-done .admin-label {
   color: #2f8f5b;
 }
+
+/* 剧情 MV：分镜 / 试片确认 */
+.task-review,
+.task-confirm {
+  border: 1px solid rgba(217, 119, 87, 0.5);
+  background: rgba(217, 119, 87, 0.08);
+  color: #b8502f;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.task-review:hover,
+.task-confirm:hover:not(:disabled) {
+  background: rgba(217, 119, 87, 0.16);
+}
+
+.task-confirm {
+  background: #d97757;
+  border-color: #d97757;
+  color: #fff;
+}
+
+.task-confirm:hover:not(:disabled) {
+  background: #c56344;
+}
+
+.task-review:disabled,
+.task-confirm:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.review-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(24, 20, 28, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+.review-card {
+  width: min(1100px, 94vw);
+  max-height: 88vh;
+  background: #fbf7ef;
+  color: #2b2233;
+  border-radius: 16px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.review-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid rgba(43, 34, 51, 0.1);
+}
+
+.review-head strong {
+  font-size: 15px;
+}
+
+.review-title {
+  margin-left: 10px;
+  color: #7a6f66;
+  font-size: 12px;
+}
+
+.review-tools {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+}
+
+.review-tools a {
+  color: #b8502f;
+}
+
+.review-close {
+  border: none;
+  background: none;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  color: #7a6f66;
+}
+
+.review-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.9fr);
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+.review-figure {
+  background: #1b1720;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px;
+  overflow: auto;
+}
+
+.review-sheet {
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+}
+
+.review-empty {
+  color: #9a8f88;
+  font-size: 13px;
+}
+
+.review-text {
+  margin: 0;
+  padding: 14px 18px;
+  overflow: auto;
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  background: #fffdf8;
+  color: #3b3038;
+}
+
+.review-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-top: 1px solid rgba(43, 34, 51, 0.1);
+}
+
+.review-tip {
+  flex: 1;
+  color: #7a6f66;
+  font-size: 12px;
+}
+
+.review-foot button {
+  border-radius: 8px;
+  border: 1px solid rgba(43, 34, 51, 0.18);
+  background: #fff;
+  padding: 7px 14px;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.review-foot button.primary {
+  background: #d97757;
+  border-color: #d97757;
+  color: #fff;
+}
+
+@media (max-width: 900px) {
+  .review-body {
+    grid-template-columns: 1fr;
+  }
+
+  .review-figure {
+    max-height: 42vh;
+  }
+}

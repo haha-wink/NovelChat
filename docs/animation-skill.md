@@ -114,3 +114,27 @@ backend/data/animation/<job_id>/
 - **产物分发**：`video.mp4` 还没挂到静态目录，聊天里发不出去（拿到路径后得手动取）
 - **分发自动化**：`_when_animation` 是关键词判据，复杂意图（"给我做个能循环的动图"）会漏
 - **并发限流**：多个任务同时渲染会抢 CPU，没做队列
+
+## 9. v2：角色卡 + 真分镜 + 试片门禁（2026-11-25）
+
+painted-animation 的关键不是模板，而是「先分镜 → 逐句写画面 → 渲接触片改」。
+NovelChat 之前把这段压成了「关键词 → 固定构图」，所以剧情 MV 里的人是黑色剪影、
+效果和上游 skill 对不上。v2 补回三件事：
+
+* **角色卡（`skills/work/animation/cast.py`）**：从 `characters` 表挑 1–3 个角色，
+  按背景描述推 Clawd 配色（银发→银灰、红发→玫瑰、金发→赭金…）和道具（发间小花 / 长刀 / 领带），
+  写成 `generated.js` 里的 `CAST`，整片复用同一套绘制参数；需求点名的角色优先，
+  「女主/男主」会把同性别角色提到主角位，小花只给主角。
+* **逐句分镜（`skills/work/animation/storyboard_gen.py`）**：按 LRC 每句一行写 `STORYBOARD.md`
+  （地点 / 画面事件 / 角色动作 / 镜头 / 出镜转场 / 读点）。有 DeepSeek Key 时让模型润色这几列，
+  失败/没 Key 用事件模板兜底；结构固定为渲染器 v1 的四类事件（车站/车窗/电视/星空），
+  文档里写明硬边界（人物是 Clawd 造型、镜头只有四类、字幕划改只在电视镜头生效）。
+* **试片门禁**：剧情 MV 起任务后先装依赖 → 渲 4 张接触片（`preview.jpg`）→ 停在
+  `awaiting_confirmation`；任务栏出现「看分镜/试片」「确认出片」，确认后复用已搭好的项目和
+  `node_modules` 直接渲全片。用户说「直接出片 / 不用确认」可跳过；等确认的任务 24 小时自动清理。
+
+任务目录新增 `cast.json`、`storyboard.json`、`preview.jpg`；API 新增
+`GET /api/animation/{id}/storyboard` 与 `GET /api/animation/{id}/preview`。
+
+顺带修了模板 `core.js` 的 `renderSheet`：本地加了 `?pd=` 分辨率缩放后，接触片只画左上角
+1/PD 一块（取样区域没跟着缩），现在按 `PD` 换算源矩形。
