@@ -74,6 +74,12 @@ _PLAN_PROMPT = """你是工作模式的管理员 Agent，负责统筹一个「�
   并在汇总里如实说明哪些做不到；**不要替用户脑补分镜和人物**。
 - 拆分任务时让角色只提「场景/镜头」层面的方案，不要让角色替用户编剧情。
 
+【两条渲染路线怎么选】
+- 需求里有人物/剧情（女主、男主、火车离站进站、首尾呼应、电视、锦鲤、谐音梗、
+  字幕划改、小花贯穿）→ 派角色用 story_mv_start（action="story"）。
+- 只有氛围/场景/天气/风格（雨夜车站、海边、星空）→ 用 animation_start。
+- 两条路线不要同时用；剧情 MV 的人物只是剪影插画，不是写实，汇报里要说清。
+
 【一个需求只起一个任务】
 - 渲染任务只能派给**一个**角色去调工具；其他角色只出方案 / 分镜 / 配色建议，不要让他们也起任务。
 - 方案型任务里别写「渲染/生成/做一版」，写「给出…方案」「列出…分镜」，否则角色会误以为要自己起任务。
@@ -184,14 +190,16 @@ _ROLE_DECIDE_PROMPT = """你是角色「{name}」（{role}），管理员把下�
 
 先想清楚：这件事你直接回答/汇报，还是需要调用工具？你现在有三个工具：
 
-- animation_start：起一个新的动画/MV 渲染任务（action="animation"，写 prompt）
+- animation_start：起一个氛围动画/MV（action="animation"）
+- story_mv_start：起一个**剧情向** MV（action="story"）：人物剪影、火车进出站、
+  电视/锦鲤、字幕划改这类叙事需求走它
 - animation_status：查某个任务的进度/需求/风格（action="status"，给 job_id）
 - animation_rerender：改任务的需求/风格并重渲（action="rerender"，给 job_id，可带新 prompt）
   你**没有**看图/看关键帧的能力：别说"确认了画面"，只能查状态、改需求、重渲。
 
 只输出 JSON：
 {{"thought": "一句话",
-  "action": "reply" | "animation" | "status" | "rerender",
+  "action": "reply" | "animation" | "story" | "status" | "rerender",
   "job_id": "action=status/rerender 时必填",
   "prompt": "action=animation/rerender 时写清楚要做什么（可含风格/时长/段落）"}}
 
@@ -402,6 +410,53 @@ def _job_rerender(job_id: str, prompt: str, notes: str) -> str:
         return f"重渲任务失败：{exc}"
 
 
+def _story_tool(
+    prompt: str, notes: str, assets: list[dict], conversation_id: str
+) -> dict:
+    """剧情 MV：人物/火车/电视/锦鲤/字幕划改，走 story 渲染路线。"""
+    from skills.work.animation import engine
+
+    text = " ".join(str(prompt or "").split())
+    if not any(word in text for word in ("女主", "男主")):
+        tail = " ".join(str(notes or "").split())[-300:]
+        text = f"{text}；用户需求：{tail}".strip()
+
+    lyrics_file = ""
+    audio = ""
+    for asset in assets or []:
+        kind = str(asset.get("kind") or "")
+        path = str(asset.get("path") or "")
+        if kind == "lyrics":
+            lyrics_file = path
+        elif kind == "audio":
+            audio = path
+    if not lyrics_file or not audio:
+        try:
+            previous = engine.list_jobs(limit=5, conversation_id=conversation_id)
+        except Exception:  # noqa: BLE001
+            previous = []
+        if previous:
+            last = previous[0]
+            lyrics_file = lyrics_file or str(last.get("lyrics_file") or "")
+            audio = audio or str(last.get("audio") or "")
+
+    job = engine.create_job(
+        text,
+        style="ink",
+        lyrics_file=lyrics_file,
+        audio=audio,
+        section=_section_hint(f"{prompt} {notes}"),
+        quality="fast",
+        conversation_id=conversation_id,
+        renderer="story",
+    )
+    return {
+        "ok": bool(job.get("id")),
+        "jobs": [job["id"]] if job.get("id") else [],
+        "error": "" if job.get("id") else "剧情渲染没起任务",
+    }
+
+
 def _animation_tool(
     prompt: str, notes: str, assets: list[dict], conversation_id: str
 ) -> dict:
@@ -539,6 +594,21 @@ async def _role_react(
             "thought": thought or "按新需求重渲",
             "report": report,
             "jobs": [],
+        }
+
+    if action == "story":
+        tool_prompt = str(decision.get("prompt") or task).strip()
+        tool = await asyncio.to_thread(
+            _story_tool, tool_prompt, notes, assets, conversation_id
+        )
+        jobs = "、".join(tool.get("jobs") or [])
+        return {
+            "agent": member.get("name") or "",
+            "action": "story",
+            "thought": thought or "这是剧情向 MV，走剧情分镜",
+            "report": (f"已开渲剧情 MV：{jobs}。" if jobs
+                       else f"剧情 MV 没起来：{tool.get('error') or '未知原因'}"),
+            "jobs": list(tool.get("jobs") or []),
         }
 
     if action == "animation":
@@ -809,8 +879,11 @@ async def run(
     # 最后兜底：明明要成片、角色们却只出了方案（没人调工具），管理员自己起任务
     if not all_jobs and _looks_like_video_request(cleaned):
         try:
+            from skills.work.animation.story_gen import _prompt_storyboard
+
+            starter = _story_tool if _prompt_storyboard(cleaned) else _animation_tool
             tool = await asyncio.to_thread(
-                _animation_tool, cleaned, notes, assets or [], conversation_id
+                starter, cleaned, notes, assets or [], conversation_id
             )
         except Exception:  # noqa: BLE001
             logger.exception("管理员：兜底起渲染任务失败（已忽略）")

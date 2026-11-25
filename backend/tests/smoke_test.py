@@ -2672,6 +2672,46 @@ def embedded_lyric_checks() -> None:
               text == "" and source == "", source)
 
 
+def story_mv_checks() -> None:
+    """剧情 MV：分镜映射、字幕划改、管理员路由（work 模式的第二条渲染路线）。"""
+    from agent import admin_agent
+    from skills.work.animation import engine as animation_engine
+    from skills.work.animation import story_gen
+
+    timeline = [(0, 4, "第一句"), (4, 8, "第二句"), (8, 12, "第三句"), (12, 15, "第四句")]
+    story = story_gen.build_storyboard(timeline, "女主 电视 锦鲤 小花 星星")
+    kinds = [scene["kind"] for scene in story]
+    check("剧情：四段分镜按事件排",
+          kinds and kinds[0].startswith("station") and kinds[-1] == "stars", str(kinds))
+    check("剧情：电视镜头带字幕划改",
+          any(scene.get("caption") for scene in story), str(story)[:80])
+
+    js = story_gen.build_scene(story)
+    check("剧情：字幕走 overlayHook（无头 Chrome 的文字层）",
+          "window.overlayHook" in js and "锦鲤" in js, js[:60])
+    check("剧情：渲染器能认出剧情需求",
+          story_gen._prompt_storyboard("女主在车站等他")
+          and not story_gen._prompt_storyboard("雨夜车站氛围"))
+
+    captured: dict = {}
+    original_create = animation_engine.create_job
+    animation_engine.create_job = lambda *a, **k: (captured.update(k) or {"id": "anim_storytest"})
+    try:
+        out = admin_agent._story_tool(
+            "做一段剧情 MV：女主、火车、锦鲤、字幕划改", "",
+            [{"kind": "lyrics", "path": "L.lrc"}, {"kind": "audio", "path": "A.mp3"}],
+            "conv-story",
+        )
+    finally:
+        animation_engine.create_job = original_create
+    check("剧情：管理员能起剧情任务",
+          out.get("jobs") == ["anim_storytest"] and captured.get("renderer") == "story",
+          str(out))
+    check("剧情：剧情任务默认 ink + fast",
+          captured.get("style") == "ink" and captured.get("quality") == "fast",
+          str(captured)[:80])
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -7596,6 +7636,7 @@ def main() -> int:
     lyric_section_checks()
     embedded_lyric_checks()
     style_catalog_checks()
+    story_mv_checks()
     task_cleanup_checks()
     asyncio.run(asset_upload_checks())
     asyncio.run(video_route_checks())

@@ -1378,6 +1378,16 @@ body.resizing-task {
   color: #b4453c;
 }
 
+.task-tag {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  color: #4c6f8f;
+  background: rgba(76, 111, 143, 0.12);
+  white-space: nowrap;
+}
+
 /* 任务项第二行：状态 + 进度条（进行中才显示百分比） */
 .task-meta {
   display: flex;

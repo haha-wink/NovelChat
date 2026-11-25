@@ -264,6 +264,7 @@
                 <span v-else class="task-title" :title="job.prompt || ''">
                   {{ job.prompt || '（没有描述）' }}
                 </span>
+                <span v-if="job.renderer === 'story'" class="task-tag">剧情 MV</span>
                 <select
                   class="task-quality-pick"
                   :value="job.quality === 'standard' ? 'standard' : 'fast'"

@@ -598,12 +598,32 @@ def _run_job(job_id: str) -> None:
             # 像素风以前只有歌词 MV 会套配置，非歌词任务不写等于没设
             _apply_style_config(project, style)
 
+        # 剧情分镜：人物剪影 / 火车进站离站 / 电视里的鱼 / 字幕划改
+        story_done = False
+        if str(job.get("renderer") or "") == "story":
+            try:
+                from skills.work.animation import story_gen
+
+                timeline = _lyric_timeline(job)[0]
+                story = story_gen.build_storyboard(
+                    timeline, str(job.get("prompt") or ""),
+                    float(job.get("duration") or 0),
+                )
+                info = story_gen.install(project, story, style=style)
+                story_done = True
+                logger.info("剧情分镜：%d 个（%s）",
+                            info.get("scenes", 0), "、".join(info.get("kinds") or []))
+                _touch(job_id, STAGE_RENDER, scenes=info.get("scenes", 0),
+                       note=f"剧情分镜 {info.get('scenes', 0)} 个")
+            except Exception:  # noqa: BLE001 - 剧情层失败就退回普通场景
+                logger.exception("剧情分镜生成失败（退回普通场景）")
+
         # 逐句场景：不再永远用 demo 的"小人+月亮"
         try:
             from skills.work.animation import scene_gen
 
             timeline = _lyric_timeline(job)[0]
-            if timeline:
+            if timeline and not story_done:
                 info = scene_gen.install(project, timeline,
                                          style=style,
                                          prompt=str(job.get("prompt") or ""))
@@ -709,6 +729,7 @@ def create_job(
     quality: str = "standard",
     section: str = "",
     conversation_id: str = "",
+    renderer: str = "",
 ) -> dict:
     """起一个渲染任务，立刻返回（渲染在后台线程）。"""
     job_id = f"anim_{uuid.uuid4().hex[:12]}"
@@ -737,6 +758,8 @@ def create_job(
         "lyrics_file": str(lyrics_file or ""),
         "audio": str(audio or ""),
         "section": str(section or ""),
+        #: 渲染路线："" = 氛围镜头（scene_gen）；"story" = 剧情分镜（story_gen）
+        "renderer": str(renderer or ""),
         #: 需求指纹 + 这是第几次：连续相似时提示 agent 换思路，而不是重做一遍
         "fingerprint": fingerprint,
         "repeat_count": previous + 1,
@@ -952,6 +975,7 @@ def _tool_start(args: dict) -> dict:
 
     job = create_job(
         prompt, style=style, user_id=str(args.get("user_id") or ""),
+        renderer=str(args.get("_renderer") or ""),
         lyrics=lyrics,
         lrc=lrc,
         lyrics_file=lyrics_file,
@@ -1033,6 +1057,31 @@ tool_protocol.register(
 
 tool_protocol.register(
     tool_protocol.ToolSpec(
+        name="story_mv_start",
+        description="剧情向 MV（人物剪影/火车/电视/锦鲤/字幕划改）时：起一个剧情渲染任务",
+        parameters={
+            "prompt": {"type": "string", "description": "用户的原话：剧情、人物、场景都写进去"},
+            "style": {"type": "string",
+                      "description": "画面风格：ink 水墨（剧情版默认）/ watercolor 水彩 / "
+                                     "neon 赛博朋克 / film 胶片 / noir 黑白 / anime 动漫"},
+            "lyrics": {"type": "string", "description": "歌词全文（多行）"},
+            "lyrics_file": {"type": "string", "description": "歌词文件路径（.lrc 优先）"},
+            "audio": {"type": "string", "description": "配乐文件路径（可选）"},
+            "duration": {"type": "number", "description": "时长秒（可选）"},
+            "section": {"type": "string",
+                        "description": "只做一段：full 整首 / chorus 副歌 / verse 主歌"},
+            "quality": {"type": "string",
+                        "description": "standard（1080p）/ fast（720p + 12fps）"},
+            "conversation_id": {"type": "string", "description": "属于哪个对话"},
+        },
+        handler=lambda args: _tool_start({**args, "_renderer": "story"}),
+        required=("prompt",),
+        domain="media",
+    )
+)
+
+tool_protocol.register(
+    tool_protocol.ToolSpec(
         name="animation_status",
         description="查一个动画任务的进度和产物路径",
         parameters={"job_id": {"type": "string", "description": "任务 id"}},
@@ -1060,7 +1109,8 @@ def describe() -> dict:
         "renderer": caps["renderer"],
         "missing": caps["missing"],
         "skill_dir": caps["skill_dir"],
-        "tools": ["animation_start", "animation_status", "animation_capabilities"],
+        "tools": ["animation_start", "animation_status", "animation_capabilities",
+                  "story_mv_start"],
         "stages": list(_STAGE_LABELS.values()),
         "jobs": len(list_jobs(limit=200)),
     }
