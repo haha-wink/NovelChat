@@ -187,6 +187,8 @@ async def animation_cleanup(keep: int = 8, max_mb: int = 1500, stale_hours: floa
 _ANIM_ASSET_KINDS = {
     "lyrics": {".lrc", ".txt"},
     "audio": {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"},
+    # 用户自己给的分镜图：story MV 一句歌词一张（不够就循环）
+    "storyboard": {".png", ".jpg", ".jpeg", ".webp"},
 }
 
 
@@ -267,6 +269,8 @@ async def animation_upload_asset(file: UploadFile = File(...), kind: str = Form(
 
     raw = await file.read()
     limit = 40 * 1024 * 1024 if kind == "audio" else 2 * 1024 * 1024
+    if kind == "storyboard":
+        limit = 12 * 1024 * 1024
     if not raw:
         raise HTTPException(status_code=400, detail="文件是空的")
     if len(raw) > limit:

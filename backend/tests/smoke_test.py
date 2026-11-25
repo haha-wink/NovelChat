@@ -2699,7 +2699,8 @@ def story_mv_checks() -> None:
     try:
         out = admin_agent._story_tool(
             "做一段剧情 MV：女主、火车、锦鲤、字幕划改", "",
-            [{"kind": "lyrics", "path": "L.lrc"}, {"kind": "audio", "path": "A.mp3"}],
+            [{"kind": "lyrics", "path": "L.lrc"}, {"kind": "audio", "path": "A.mp3"},
+             {"kind": "storyboard", "path": "P1.png"}],
             "conv-story",
         )
     finally:
@@ -2710,6 +2711,49 @@ def story_mv_checks() -> None:
     check("剧情：剧情任务默认 ink + fast",
           captured.get("style") == "ink" and captured.get("quality") == "fast",
           str(captured)[:80])
+    check("剧情：用户分镜图会随任务一起交给渲染器",
+          captured.get("images") == ["P1.png"], str(captured.get("images")))
+
+    # 用户给自己的分镜图：一句歌词一张，循环使用
+    with_images = story_gen.build_storyboard(
+        timeline, "", 15, images=["a.png", "b.png"]
+    )
+    check("剧情：图片分镜按句循环",
+          [scene["kind"] for scene in with_images] == ["image"] * 4
+          and [scene["img"] for scene in with_images] == [0, 1, 0, 1],
+          str(with_images)[:80])
+
+    # 拷图 + generated.js 引用（假项目目录够用）
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as raw:
+        project = pathlib.Path(raw) / "proj"
+        (project / "src" / "scenes").mkdir(parents=True)
+        (project / "studio.html").write_text(
+            '<script src="src/scenes/demo.js"></script>', encoding="utf-8"
+        )
+        panel = pathlib.Path(raw) / "p1.png"
+        panel.write_bytes(b"fake-png")
+        info = story_gen.install(project, with_images, images=[str(panel)])
+        saved = project / "src" / "assets" / "story" / "panel_00.png"
+        js = (project / "src" / "scenes" / "generated.js").read_text(encoding="utf-8")
+        check("剧情：用户图拷进项目", saved.exists() and info.get("images") == 1,
+              str(info))
+        check("剧情：generated.js 内嵌用户图分镜（data URI）",
+              "data:image/jpeg;base64," in js or "data:image/png;base64," in js,
+              js[:60])
+
+    # 模式隔离：聊天模式不出现工作模式的动画/剧情技能
+    import skills as skills_mod
+
+    narrative = {"text": "帮我做一个女主剧情 MV，锦鲤和字幕划改", "intent": "task"}
+    chat_pick = skills_mod.choose(narrative, mode="chat")
+    work_pick = skills_mod.choose(narrative, mode="work")
+    check("模式：聊天模式不选动画/剧情技能",
+          chat_pick is None or chat_pick.name not in ("animation", "mv_story"),
+          str(getattr(chat_pick, "name", None)))
+    check("模式：工作模式剧情需求选到剧情技能",
+          getattr(work_pick, "name", "") == "mv_story", str(getattr(work_pick, "name", "")))
 
 
 def style_catalog_checks() -> None:

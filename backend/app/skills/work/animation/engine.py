@@ -608,11 +608,17 @@ def _run_job(job_id: str) -> None:
                 story = story_gen.build_storyboard(
                     timeline, str(job.get("prompt") or ""),
                     float(job.get("duration") or 0),
+                    images=list(job.get("images") or []),
                 )
-                info = story_gen.install(project, story, style=style)
+                info = story_gen.install(
+                    project, story, style=style,
+                    images=list(job.get("images") or []),
+                )
                 story_done = True
-                logger.info("剧情分镜：%d 个（%s）",
-                            info.get("scenes", 0), "、".join(info.get("kinds") or []))
+                logger.info("剧情分镜：%d 个（%s），图片分镜 %d 张",
+                            info.get("scenes", 0),
+                            "、".join(info.get("kinds") or []),
+                            info.get("images", 0))
                 _touch(job_id, STAGE_RENDER, scenes=info.get("scenes", 0),
                        note=f"剧情分镜 {info.get('scenes', 0)} 个")
             except Exception:  # noqa: BLE001 - 剧情层失败就退回普通场景
@@ -730,6 +736,7 @@ def create_job(
     section: str = "",
     conversation_id: str = "",
     renderer: str = "",
+    images: Optional[list[str]] = None,
 ) -> dict:
     """起一个渲染任务，立刻返回（渲染在后台线程）。"""
     job_id = f"anim_{uuid.uuid4().hex[:12]}"
@@ -760,6 +767,8 @@ def create_job(
         "section": str(section or ""),
         #: 渲染路线："" = 氛围镜头（scene_gen）；"story" = 剧情分镜（story_gen）
         "renderer": str(renderer or ""),
+        #: 用户自己的分镜图（按顺序对应歌词句；不给就按事件画剪影）
+        "images": [str(path) for path in (images or []) if str(path or "").strip()],
         #: 需求指纹 + 这是第几次：连续相似时提示 agent 换思路，而不是重做一遍
         "fingerprint": fingerprint,
         "repeat_count": previous + 1,

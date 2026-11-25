@@ -37,6 +37,9 @@ _ELEMENTS = {
 
 _JS = r"""
 // story generated.js —— 剧情 MV（水墨插画剪影），由 story_gen.py 生成，请勿手改
+
+// 图片分镜：用 data URI 直接喂给 overlay 的 2D 层
+// （p5 的 WEBGL 画布 + file:// 加载图片在无头 Chrome 里不可靠）
 (() => {
   const STYLE = "ink";
   const PIXEL = false;
@@ -51,6 +54,19 @@ _JS = r"""
   };
 
   const SCENES = __SCENES__;
+  const IMAGE_DATA = __IMAGES__;
+  const IMG_OBJS = [];
+  IMAGE_DATA.forEach((uri, index) => {
+    const im = new Image();
+    im.src = uri;
+    IMG_OBJS[index] = im;
+  });
+
+  // 用户图片分镜：画面在 overlayHook（2D 层）里画，这里只铺底色
+  function imageShot(S, t, lt, dur) {
+    bgGrad(P.deep, '#0d141c');
+    grain(10);
+  }
 
   // ---------- 通用小件 ----------
   function bgGrad(top, bottom) {
@@ -174,9 +190,13 @@ _JS = r"""
       ? -tw + (W * 0.05 + tw) * k
       : W * 0.05 - tw * k;
     train(tx, H * 0.40, tw, th, true);
+    // 车头灯（离站时车尾灯）
+    noStroke(); fill(231, 194, 125, 120);
+    const lampX = S.train === 'arrive' ? tx + tw - 10 : tx + 10;
+    ellipse(lampX, H * 0.55, 40, 40);
 
     // 女主站在站台（靠右，别和车身叠在一起）
-    figure(W * 0.80, H * 0.705, H * 0.25, true, true);
+    figure(W * 0.80, H * 0.705 + Math.sin(t * 1.2) * 2, H * 0.25, true, true);
 
     // 小花瓣飘落
     noStroke(); fill(P.red, 180);
@@ -216,9 +236,16 @@ _JS = r"""
       line(x, y, x - 6, y + 26);
     }
 
-    // 玻璃倒影：女主 + 花
-    noStroke(); fill(232, 241, 248, 34);
+    // 玻璃倒影：女主 + 花（淡一点但能看出来）
+    noStroke(); fill(232, 241, 248, 58);
     figure(W * 0.46, H * 0.72, H * 0.34, true, true);
+    // 挂在玻璃上的水珠
+    fill(232, 241, 248, 90);
+    for (let i = 0; i < 18; i++) {
+      const dx = W * 0.16 + ((i * 811 + t * 9) % (W * 0.66));
+      const dy = H * 0.20 + ((i * 457 + t * 14) % (H * 0.42));
+      ellipse(dx, dy, 4, 6);
+    }
 
     // 玻璃高光
     fill(232, 241, 248, 16);
@@ -253,6 +280,12 @@ _JS = r"""
       line(W * 0.25, H * (0.52 + i * 0.03), W * 0.75, H * (0.52 + i * 0.03));
     }
 
+    // 扫描线（老电视质感）
+    noStroke();
+    for (let y = H * 0.18; y < H * 0.70; y += 6) {
+      fill(10, 16, 22, 46);
+      rect(W * 0.236, y, W * 0.528, 2);
+    }
     // 屏幕下方的字幕划改：经理 → 锦鲤
     noStroke();
     textAlign(CENTER, CENTER);
@@ -314,6 +347,7 @@ _JS = r"""
     window: windowShot,
     tv: tvShot,
     stars: starsShot,
+    image: imageShot,
   };
 
   // 字幕画在 core.js 的 overlayHook（清晰层）：p5 主画布上的 fillText 在无头 Chrome 里不可靠
@@ -328,16 +362,29 @@ _JS = r"""
 
   window.overlayHook = (ctx, t) => {
     const { scene, lt, dur } = sceneAt(t);
+    if (scene && scene.kind === 'image') {
+      const im = IMG_OBJS[scene.img];
+      if (im && im.complete && im.naturalWidth) {
+        const k = Math.min(1, lt / Math.max(0.4, dur));
+        const zoom = 1.04 + 0.06 * k;
+        const w = W * zoom, h = H * zoom;
+        const x = (W - w) / 2 + Math.sin(k * PI) * W * 0.015;
+        const y = (H - h) / 2 - Math.sin(k * PI) * H * 0.01;
+        ctx.drawImage(im, x, y, w, h);
+        ctx.fillStyle = 'rgba(8, 12, 17, 0.28)';
+        ctx.fillRect(0, 0, W, H);
+      }
+    }
     if (!scene || !scene.txt) return;
     const size = Math.round(H * 0.042);
     ctx.save();
     ctx.fillStyle = 'rgba(8, 12, 17, 0.86)';
-    ctx.fillRect(0, H * 0.855, W, H * 0.10);
+    ctx.fillRect(0, H * 0.875, W, H * 0.085);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = 'bold ' + size + 'px "Kaiti SC", "KaiTi", "STKaiti", "Microsoft YaHei", serif';
     ctx.fillStyle = '#f2e7d3';
-    const cy = H * 0.905;
+    const cy = H * 0.917;
     if (scene.kind === 'tv' && scene.caption) {
       // 「经理」划线改成「锦鲤」：按整句时长推进
       const k = Math.min(1, Math.max(0, lt / Math.max(0.6, dur * 0.6)));
@@ -370,12 +417,31 @@ _JS = r"""
 """
 
 
-def build_storyboard(timeline, prompt: str = "", duration: float = 0.0) -> list[dict]:
-    """歌词时间轴 → 叙事分镜（v1：四段等分）。"""
+def build_storyboard(
+    timeline, prompt: str = "", duration: float = 0.0,
+    images: list[str] | None = None,
+) -> list[dict]:
+    """歌词时间轴 → 叙事分镜（v1：四段等分）。
+
+    ``images`` 给了就用用户自己的图当分镜：一句歌词一张（不够就循环），
+    不再按事件画剪影。
+    """
     rows = [row for row in (timeline or []) if row and str(row[2] or "").strip()]
     if not rows:
         total = float(duration or 12.0)
         rows = [(0.0, total, "")]
+
+    pictures = [str(path) for path in (images or []) if str(path or "").strip()]
+    if pictures:
+        return [
+            {
+                "t": round(float(start), 3),
+                "kind": "image",
+                "img": index % len(pictures),
+                "txt": str(line),
+            }
+            for index, (start, _end, line) in enumerate(rows)
+        ]
 
     # 需求里点到的元素决定细节：没有女主就退成空镜
     text = str(prompt or "")
@@ -405,24 +471,91 @@ def _scenes_js(story: list[dict]) -> str:
     return "[\n" + "\n".join(rows) + "\n  ]"
 
 
-def build_scene(story: list[dict]) -> str:
-    """把分镜渲染成 generated.js 源码。"""
+def _image_data_uris(paths: list[str]) -> list[str]:
+    """把分镜图压成 1280×720 JPEG 后转 data URI（无头 Chrome 里最稳的加载方式）。"""
+    import base64
+    import subprocess
+
+    uris: list[str] = []
+    for path in paths:
+        source = Path(path)
+        if not source.is_file():
+            continue
+        raw = b""
+        try:
+            from skills.work.animation import engine as animation_engine
+
+            ffmpeg = animation_engine._which("ffmpeg")  # noqa: SLF001 - 同包工具
+            if ffmpeg:
+                import tempfile
+
+                with tempfile.TemporaryDirectory() as tmp:
+                    target = Path(tmp) / "panel.jpg"
+                    subprocess.run(
+                        [ffmpeg, "-y", "-loglevel", "error", "-i", str(source),
+                         "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
+                                "pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=black",
+                         "-q:v", "4", str(target)],
+                        capture_output=True, timeout=60,
+                    )
+                    if target.is_file():
+                        raw = target.read_bytes()
+        except Exception:  # noqa: BLE001 - 压图失败就用原图
+            raw = b""
+        if not raw:
+            try:
+                raw = source.read_bytes()
+            except Exception:  # noqa: BLE001
+                continue
+        suffix = "jpeg" if raw[:3] == b"\xff\xd8\xff" else "png"
+        uris.append(f"data:image/{suffix};base64," + base64.b64encode(raw).decode())
+    return uris
+
+
+def build_scene(story: list[dict], images: list[str] | None = None) -> str:
+    """把分镜渲染成 generated.js 源码；``images`` 是 data URI 列表。"""
     payload = _scenes_js(story)
+    files = json.dumps(images or [], ensure_ascii=False)
     # JS 里用单引号字符串，JSON 里的双引号在这里同样合法
-    return _JS.replace("__SCENES__", payload)
+    return _JS.replace("__SCENES__", payload).replace("__IMAGES__", files)
 
 
 _STUDIO_DEMO = re.compile(r'<script\s+src="src/scenes/demo\.js"\s*>\s*</script>')
 _STUDIO_GEN = '<script src="src/scenes/generated.js"></script>'
 
 
-def install(project: Path, story: list[dict], *, style: str = "ink") -> dict:
-    """把剧情分镜写进模板：generated.js + 换掉 studio.html 的 demo.js。"""
+def install(
+    project: Path, story: list[dict], *, style: str = "ink",
+    images: list[str] | None = None,
+) -> dict:
+    """把剧情分镜写进模板：generated.js + 换掉 studio.html 的 demo.js。
+
+    给了图片就拷到 ``src/assets/story/``，JS 里按相对路径加载
+    （render.mjs 用 file:// 打开 studio.html，同目录资源能直接读）。
+    """
+    import shutil
+
     src = Path(project) / "src"
     scenes = src / "scenes"
     scenes.mkdir(parents=True, exist_ok=True)
+    copied: list[str] = []
+    if images:
+        folder = src / "assets" / "story"
+        folder.mkdir(parents=True, exist_ok=True)
+        for index, path in enumerate(images):
+            source = Path(path)
+            if not source.is_file():
+                continue
+            suffix = source.suffix.lower() or ".png"
+            target_img = folder / f"panel_{index:02d}{suffix}"
+            try:
+                shutil.copyfile(source, target_img)
+                copied.append(str(target_img))
+            except Exception:  # noqa: BLE001 - 单张图坏了不影响其它分镜
+                continue
+    payload = _image_data_uris(copied)
     target = scenes / "generated.js"
-    target.write_text(build_scene(story), encoding="utf-8")
+    target.write_text(build_scene(story, payload), encoding="utf-8")
 
     studio = Path(project) / "studio.html"
     replaced = False
@@ -451,6 +584,7 @@ def install(project: Path, story: list[dict], *, style: str = "ink") -> dict:
 
     return {"file": str(target), "scenes": len(story),
             "replaced_demo": replaced, "style": style,
+            "images": len(copied),
             "kinds": [scene.get("kind") for scene in story]}
 
 

@@ -423,6 +423,7 @@ def _story_tool(
 
     lyrics_file = ""
     audio = ""
+    images: list[str] = []
     for asset in assets or []:
         kind = str(asset.get("kind") or "")
         path = str(asset.get("path") or "")
@@ -430,7 +431,10 @@ def _story_tool(
             lyrics_file = path
         elif kind == "audio":
             audio = path
-    if not lyrics_file or not audio:
+        elif kind in ("storyboard", "image", "picture"):
+            if path:
+                images.append(path)
+    if not lyrics_file or not audio or not images:
         try:
             previous = engine.list_jobs(limit=5, conversation_id=conversation_id)
         except Exception:  # noqa: BLE001
@@ -439,6 +443,7 @@ def _story_tool(
             last = previous[0]
             lyrics_file = lyrics_file or str(last.get("lyrics_file") or "")
             audio = audio or str(last.get("audio") or "")
+            images = images or list(last.get("images") or [])
 
     job = engine.create_job(
         text,
@@ -449,6 +454,7 @@ def _story_tool(
         quality="fast",
         conversation_id=conversation_id,
         renderer="story",
+        images=images,
     )
     return {
         "ok": bool(job.get("id")),
