@@ -3440,6 +3440,67 @@ def dynamic_stage_checks() -> None:
             dbmod.delete_work_flow(flow_id)
 
 
+def workflow_artifact_checks() -> None:
+    """环节预览产物：分镜/设计稿/时间轴生成 SVG，公开视图带 URL；模型失败原因可见。"""
+    from services.workflow import artifacts, executor, manager, stages
+
+    rows = [
+        {"t0": 0, "t1": 3, "lyric": "第一句", "event": "站台同框", "set": "车站", "cast": ["林晚", "沈砚"]},
+        {"t0": 3, "t1": 6, "lyric": "第二句", "event": "电视变锦鲤", "set": "车站", "cast": ["林晚"]},
+    ]
+    arts = artifacts.render_stage_preview("wf_smoke_art", "step2", "分镜脚本", {"rows": rows})
+    check("预览：分镜环节生成可看的预览图",
+          bool(arts) and all(item.get("url", "").endswith(".svg") for item in arts),
+          str(arts)[:120])
+    path = artifacts.artifact_file("wf_smoke_art", arts[0]["name"]) if arts else None
+    check("预览：预览图文件真实落盘且是 SVG",
+          bool(path and path.is_file() and "<svg" in path.read_text(encoding="utf-8")[:200]),
+          str(path))
+    design = artifacts.render_stage_preview("wf_smoke_art", "step1", "角色设计", {
+        "style": "watercolor",
+        "cast": [{"name": "林晚", "role": "女主", "look": {"col": "#D97757"}},
+                 {"name": "沈砚", "role": "男主", "look": {"col": "#8FB2D8"}}],
+    })
+    check("预览：角色/场景环节生成设计稿预览", bool(design), str(design)[:100])
+    timeline = artifacts.render_stage_preview("wf_smoke_art", "step3", "歌词串联", {
+        "timeline": [{"t0": 0, "t1": 3, "lyric": "第一句", "fx": [{"kind": "tv_swap"}]},
+                     {"t0": 3, "t1": 6, "lyric": "第二句", "fx": [{"kind": "star"}]}],
+    })
+    check("预览：时间轴环节生成节拍预览", bool(timeline), str(timeline)[:100])
+
+    view = manager.public({
+        "id": "wf_smoke_art", "kind": "mv", "title": "t", "task": "t", "status": "running",
+        "current": 0, "created_at": "", "updated_at": "",
+        "stages": [{"key": "step2", "title": "分镜脚本", "status": "awaiting_review",
+                    "summary": "s", "data": {"rows": rows}, "artifacts": arts, "attempts": 1,
+                    "review": {}}],
+    }, full=True)
+    check("预览：工作流面板视图能拿到预览图 URL",
+          bool(view and view["stages"][0]["artifacts"]), str(view)[:120])
+
+    # 模型失败时要给出原因（而不是只写“模型不可用”）
+    original_llm = executor._llm_json
+    original_error = executor._LAST_ERROR
+    try:
+        executor._llm_json = lambda *args, **kwargs: {}
+        executor._LAST_ERROR = "APITimeoutError: 请求超时"
+        flow = {"task": "x", "assets": [], "conversation_id": "c", "shelf_id": "",
+                "stages": [{"key": "step1", "title": "关键帧与动态预览",
+                            "goal": "给关键帧预览", "status": "running", "data": {}}]}
+        outcome = executor.run_stage(flow, "step1")
+        check("环节：模型失败时说明具体原因（可重试）",
+              "模型调用失败" in outcome["summary"] and "超时" in outcome["summary"],
+              outcome["summary"][:120])
+    finally:
+        executor._llm_json = original_llm
+        executor._LAST_ERROR = original_error
+        for name in ("wf_smoke_art_step2_board.svg", "wf_smoke_art_step1_design.svg",
+                     "wf_smoke_art_step3_timeline.svg"):
+            target = artifacts.artifact_file("wf_smoke_art", name)
+            if target:
+                target.unlink(missing_ok=True)
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -8368,6 +8429,7 @@ def main() -> int:
     cast_checks()
     workflow_checks()
     dynamic_stage_checks()
+    workflow_artifact_checks()
     design_fx_checks()
     scene_author_checks()
     task_cleanup_checks()

@@ -10,6 +10,7 @@ import anyio
 import functools
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 
 from api.v1.deps import *  # noqa: F401,F403
 
@@ -25,6 +26,19 @@ async def workflow_current(conversation_id: str = "", full: int = 0) -> dict:
         functools.partial(manager.active, conversation_id)
     )
     return {"flow": manager.public(flow, full=bool(full))}
+
+
+@router.get("/workflow/{flow_id}/artifact/{name}")
+async def workflow_artifact(flow_id: str, name: str):
+    """环节预览图（SVG）：设计稿 / 分镜胶片 / 时间轴。"""
+    from services.workflow import artifacts as artifact_mod
+
+    path = await anyio.to_thread.run_sync(
+        functools.partial(artifact_mod.artifact_file, flow_id, name)
+    )
+    if not path:
+        raise HTTPException(status_code=404, detail="预览图不存在")
+    return FileResponse(str(path), media_type="image/svg+xml")
 
 
 @router.get("/workflow/latest")

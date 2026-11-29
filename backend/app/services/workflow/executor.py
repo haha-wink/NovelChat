@@ -94,33 +94,53 @@ def _api_key() -> str:
         return ""
 
 
-def _llm_json(system: str, user: str, *, max_tokens: int = 2600) -> dict:
-    """同步调一次 DeepSeek 并解析 JSON；失败返回 {}（调用方走兜底）。"""
+#: 最近一次 LLM 失败原因（给用户看"为什么走兜底"）
+_LAST_ERROR = ""
+
+
+def _llm_json(system: str, user: str, *, max_tokens: int = 3200) -> dict:
+    """同步调 DeepSeek 并解析 JSON；失败重试一次，仍失败返回 {}（调用方走兜底）。"""
+    global _LAST_ERROR
     from openai import OpenAI
 
     key = _api_key()
     if not key:
+        _LAST_ERROR = "没有配置 DeepSeek API Key"
         return {}
     try:
         from core.config import get_settings
 
         settings = get_settings()
-        client = OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=90)
-        response = client.chat.completions.create(
-            model=settings.deepseek_model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            temperature=0.35,
-            max_tokens=max_tokens,
-            response_format={"type": "json_object"},
-        )
-        raw = (response.choices[0].message.content or "").strip()
-        return _parse_json(raw)
-    except Exception:  # noqa: BLE001 - 模型失败不能拖垮流程
-        logger.exception("工作流环节 LLM 调用失败")
+        client = OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        _LAST_ERROR = f"初始化模型客户端失败：{exc}"[:200]
+        logger.exception("工作流环节模型客户端初始化失败")
         return {}
+
+    for attempt in range(1, 3):
+        try:
+            response = client.chat.completions.create(
+                model=settings.deepseek_model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": user},
+                ],
+                temperature=0.35,
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
+            )
+            raw = (response.choices[0].message.content or "").strip()
+            payload = _parse_json(raw)
+            if payload:
+                _LAST_ERROR = ""
+                return payload
+            _LAST_ERROR = f"模型返回的不是有效 JSON（{len(raw)} 字符）"
+            logger.warning("工作流环节 LLM 返回无法解析（第 %d 次）：%s", attempt, raw[:200])
+        except Exception as exc:  # noqa: BLE001 - 模型失败不能拖垮流程
+            _LAST_ERROR = f"{type(exc).__name__}: {str(exc)[:180]}"
+            logger.warning("工作流环节 LLM 调用失败（第 %d 次）：%s", attempt, _LAST_ERROR)
+            time.sleep(1)
+    return {}
 
 
 def _parse_json(raw: str) -> dict:
@@ -310,7 +330,7 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
         f"请完成「{stages[index].get('title')}」这个环节：{stages[index].get('goal')}\n\n"
         f"严格按这个 JSON 结构输出（字段名不要改）：\n{schema}"
     )
-    if stage_key == "outline":
+    if stage_key in _SCHEMAS:
         user_prompt += (
             "\n注意：用户对流程/环节数量有反馈时，在 stages 里给出调整后的中间环节"
             "（不含「整体编排」和「汇总拼接」，1~8 个）；没有反馈就省略 stages，默认 5 环节。"
@@ -319,6 +339,8 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
     degraded = not bool(payload)
     if degraded:
         payload = _fallback(flow, stage_key)
+        if isinstance(payload, dict):
+            payload["_error"] = _LAST_ERROR or "模型返回为空"
     if stage_key == "design":
         payload = _merge_design(flow, payload)
     elif stage_key == "sync":
@@ -409,7 +431,9 @@ def _run_generic(flow: dict, index: int, note: str) -> dict:
     payload = _llm_json(_system_prompt(), user_prompt)
     degraded = not bool(payload)
     if degraded:
-        payload = {"summary": f"{title}：按需求完成（模型不可用，走兜底）", "data": {}}
+        reason = _LAST_ERROR or "模型返回为空"
+        payload = {"summary": f"{title}：模型调用失败（{reason}），已用兜底产物。点「重做」可重试。",
+                   "data": {}}
     data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
     summary = str(payload.get("summary") or "").strip() or f"{title}已完成，请审核。"
     return {"summary": summary[:2000], "data": data, "degraded": degraded}

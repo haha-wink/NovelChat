@@ -1,0 +1,235 @@
+"""工作流环节产物：把「需要看效果」的子任务输出成可直接在面板里审核的预览图。
+
+设计原则：
+* 不依赖 Pillow / chromium：直接生成 SVG（浏览器原生可显示，中文用系统字体）；
+* 产物跟环节数据走：设计稿 → 角色卡/场景色板；分镜/关键帧 → 分镜胶片条；
+  时间轴 → 节拍条；都可点开看大图；
+* 读不到结构化字段就不硬造图（返回空，不耽误流程）。
+
+文件落在 ``<data>/workflow/<flow_id>/``，由 API ``/api/workflow/{id}/artifact/{name}`` 提供。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+from typing import Any, Optional
+from xml.sax.saxutils import escape
+
+from core.config import get_settings
+
+logger = logging.getLogger(__name__)
+
+_MAX_ITEMS = 8
+_FONT = "'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif"
+
+
+def _folder(flow_id: str) -> Path:
+    safe = re.sub(r"[^0-9a-zA-Z_-]", "", flow_id or "") or "unknown"
+    folder = get_settings().data_path / "workflow" / safe
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _text(value: Any) -> str:
+    return escape(str(value or "").strip())[:80]
+
+
+def _wrap(value: Any, limit: int = 46) -> list[str]:
+    text = str(value or "").strip()
+    if not text:
+        return []
+    lines: list[str] = []
+    while text and len(lines) < 2:
+        lines.append(escape(text[:limit]))
+        text = text[limit:]
+    return lines
+
+
+def _svg(width: int, height: int, body: str, title: str) -> str:
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" '
+        f'viewBox="0 0 {width} {height}" font-family="{_FONT}">'
+        f'<rect width="{width}" height="{height}" fill="#141824"/>'
+        f'<text x="24" y="38" fill="#e8d9c8" font-size="20" font-weight="600">'
+        f"{escape(title)}</text>"
+        f'<line x1="24" y1="52" x2="{width - 24}" y2="52" stroke="#3a4256" stroke-width="1"/>'
+        f"{body}</svg>"
+    )
+
+
+def _color(value: Any) -> str:
+    palette = ("#D97757", "#EE9AAE", "#8FBF9F", "#B9A6D9", "#D9A85C", "#8FB2D8", "#C79A72", "#7B7F92")
+    text = str(value or "")
+    if re.fullmatch(r"#[0-9a-fA-F]{6}", text):
+        return text
+    return palette[sum(ord(ch) for ch in text) % len(palette)] if text else palette[0]
+
+
+def _design_sheet(flow_id: str, title: str, data: dict) -> Optional[dict]:
+    cast = [item for item in (data.get("cast") or data.get("characters") or [])
+            if isinstance(item, dict)][: _MAX_ITEMS]
+    sets = [item for item in (data.get("sets") or []) if isinstance(item, dict)][: _MAX_ITEMS]
+    if not cast and not sets:
+        return None
+    card_w, card_h = 250, 150
+    columns = 4
+    rows = max(1, (len(cast) + len(sets) + columns - 1) // columns)
+    width = 24 * 2 + columns * card_w + (columns - 1) * 16
+    height = 96 + rows * (card_h + 16)
+    parts: list[str] = []
+    for index, item in enumerate(cast + sets):
+        x = 24 + (index % columns) * (card_w + 16)
+        y = 76 + (index // columns) * (card_h + 16)
+        name = item.get("name") or item.get("title") or "—"
+        look = item.get("look") if isinstance(item.get("look"), dict) else {}
+        color = _color(look.get("col") or ((item.get("palette") or [""])[0] if isinstance(item.get("palette"), list) else ""))
+        detail = look.get("outfit") or item.get("description") or item.get("role") or ""
+        props = item.get("props") or item.get("motif_carrier") or ""
+        parts.append(
+            f'<g><rect x="{x}" y="{y}" rx="12" width="{card_w}" height="{card_h}" '
+            f'fill="#20263a" stroke="#3a4256"/>'
+            f'<rect x="{x + 14}" y="{y + 16}" rx="8" width="54" height="54" fill="{color}"/>'
+            f'<text x="{x + 82}" y="{y + 40}" fill="#f2ece2" font-size="16" font-weight="600">'
+            f"{_text(name)}</text>"
+            f'<text x="{x + 82}" y="{y + 62}" fill="#9aa3b8" font-size="12">'
+            f"{_text('角色卡' if index < len(cast) else '场景')}</text>"
+            f'<text x="{x + 14}" y="{y + 100}" fill="#c9d2e6" font-size="12">'
+            f"{' '.join(_wrap(detail, 40))}</text>"
+            f'<text x="{x + 14}" y="{y + 122}" fill="#8fb2d8" font-size="12">'
+            f"{_text(props)}</text></g>"
+        )
+    svg = _svg(width, height, "".join(parts), f"{title} · 设计稿预览")
+    name = f"{flow_id}_{title}_design.svg"
+    _folder(flow_id).joinpath(name).write_text(svg, encoding="utf-8")
+    return {"kind": "image", "label": f"{title}（设计稿）", "name": name}
+
+
+def _storyboard_sheet(flow_id: str, title: str, rows: list[dict]) -> Optional[dict]:
+    rows = [item for item in rows if isinstance(item, dict)][: _MAX_ITEMS]
+    if not rows:
+        return None
+    frame_w, frame_h = 260, 190
+    columns = min(4, len(rows))
+    line_rows = (len(rows) + columns - 1) // columns
+    width = 24 * 2 + columns * frame_w + (columns - 1) * 16
+    height = 96 + line_rows * (frame_h + 16)
+    parts: list[str] = []
+    for index, row in enumerate(rows):
+        x = 24 + (index % columns) * (frame_w + 16)
+        y = 76 + (index // columns) * (frame_h + 16)
+        t0 = row.get("t0") or 0
+        t1 = row.get("t1") or 0
+        time_text = f"{float(t0):.1f}s–{float(t1):.1f}s" if t1 else str(t0)
+        color = _color(str(row.get("set") or row.get("camera") or index))
+        lyric = row.get("lyric") or row.get("event") or row.get("image") or ""
+        cast = row.get("cast") or row.get("characters") or []
+        cast_text = "、".join(str(name) for name in cast) if isinstance(cast, list) else str(cast)
+        parts.append(
+            f'<g><rect x="{x}" y="{y}" rx="10" width="{frame_w}" height="{frame_h}" '
+            f'fill="#20263a" stroke="#3a4256"/>'
+            f'<rect x="{x + 8}" y="{y + 8}" width="{frame_w - 16}" height="78" rx="6" '
+            f'fill="{color}" opacity="0.55"/>'
+            f'<text x="{x + 16}" y="{y + 34}" fill="#f7f2e8" font-size="13" font-weight="600">'
+            f"#{index + 1} {_text(time_text)}</text>"
+            f'<text x="{x + 16}" y="{y + 56}" fill="#1b1410" font-size="12">'
+            f"{' '.join(_wrap(row.get('set') or row.get('camera') or '', 26))}</text>"
+            f'<text x="{x + 12}" y="{y + 108}" fill="#e6ecfa" font-size="12">'
+            f"{' '.join(_wrap(lyric, 26))}</text>"
+            f'<text x="{x + 12}" y="{y + 136}" fill="#9aa3b8" font-size="11">'
+            f"{_text(cast_text)[:40]}</text>"
+            f'<text x="{x + 12}" y="{y + 162}" fill="#8fb2d8" font-size="11">'
+            f"{' '.join(_wrap(row.get('event') or row.get('fx') or '', 30))}</text></g>"
+        )
+    svg = _svg(width, height, "".join(parts), f"{title} · 分镜/关键帧预览")
+    name = f"{flow_id}_{title}_board.svg"
+    _folder(flow_id).joinpath(name).write_text(svg, encoding="utf-8")
+    return {"kind": "image", "label": f"{title}（分镜/关键帧）", "name": name}
+
+
+def _timeline_sheet(flow_id: str, title: str, data: dict) -> Optional[dict]:
+    timeline = [item for item in (data.get("timeline") or []) if isinstance(item, dict)][: _MAX_ITEMS]
+    if not timeline:
+        return None
+    width = 1180
+    row_h = 46
+    height = 96 + len(timeline) * row_h + 20
+    parts: list[str] = []
+    start = min(float(item.get("t0") or 0) for item in timeline)
+    end = max(float(item.get("t1") or (item.get("t0") or 0) + 1) for item in timeline)
+    span = max(0.1, end - start)
+    x0, x1 = 150, width - 40
+    for index, item in enumerate(timeline):
+        t0 = float(item.get("t0") or 0)
+        t1 = float(item.get("t1") or t0 + 1)
+        left = x0 + (t0 - start) / span * (x1 - x0)
+        right = x0 + (t1 - start) / span * (x1 - x0)
+        y = 72 + index * row_h
+        fx = item.get("fx") or []
+        fx_kinds = "、".join(str(entry.get("kind")) for entry in fx if isinstance(entry, dict))
+        color = _color(str(item.get("lyric") or index))
+        parts.append(
+            f'<text x="24" y="{y + 18}" fill="#c9d2e6" font-size="12">'
+            f"{_text(item.get('lyric') or f'第{index + 1}句')}</text>"
+            f'<rect x="{left:.1f}" y="{y}" rx="8" width="{max(6, right - left):.1f}" height="24" '
+            f'fill="{color}" opacity="0.85"/>'
+            f'<text x="150" y="{y + 40}" fill="#8a93a8" font-size="10">'
+            f"{_text(fx_kinds or '')}</text>"
+        )
+    svg = _svg(width, height, "".join(parts), f"{title} · 时间轴/节拍预览")
+    name = f"{flow_id}_{title}_timeline.svg"
+    _folder(flow_id).joinpath(name).write_text(svg, encoding="utf-8")
+    return {"kind": "image", "label": f"{title}（时间轴）", "name": name}
+
+
+def render_stage_preview(flow_id: str, stage_key: str, title: str, data: dict) -> list[dict]:
+    """按环节产物生成预览图；没有可画的就返回空列表。"""
+    if not isinstance(data, dict) or not data:
+        return []
+    safe_key = re.sub(r"[^0-9a-zA-Z_-]", "", stage_key or "stage")
+    label = str(title or safe_key)[:20]
+    artifacts: list[dict] = []
+    try:
+        rows = data.get("rows") or data.get("shots") or data.get("keyframes")
+        if isinstance(rows, list) and rows:
+            sheet = _storyboard_sheet(flow_id, label, rows)
+            if sheet:
+                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_board.svg"})
+                # 用 stage_key 命名一份，避免同名覆盖
+                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_board.svg")
+        if isinstance(data.get("timeline"), list) and data["timeline"]:
+            sheet = _timeline_sheet(flow_id, label, data)
+            if sheet:
+                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_timeline.svg")
+                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_timeline.svg"})
+        if not artifacts:
+            sheet = _design_sheet(flow_id, label, data)
+            if sheet:
+                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_design.svg")
+                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_design.svg"})
+    except Exception:  # noqa: BLE001 - 预览生成失败不能影响环节
+        logger.exception("工作流预览生成失败：%s/%s", flow_id, stage_key)
+        return []
+    for item in artifacts:
+        item["url"] = f"/api/workflow/{flow_id}/artifact/{item['name']}"
+    return artifacts
+
+
+def _rename(flow_id: str, old: str, new: str) -> None:
+    folder = _folder(flow_id)
+    source = folder / old
+    if source.exists() and old != new:
+        source.replace(folder / new)
+
+
+def artifact_file(flow_id: str, name: str) -> Optional[Path]:
+    safe = re.sub(r"[^0-9a-zA-Z_.-]", "", name or "")
+    if not safe or not safe.endswith(".svg"):
+        return None
+    path = _folder(flow_id) / safe
+    return path if path.is_file() else None
+
+
+__all__ = ["artifact_file", "render_stage_preview"]

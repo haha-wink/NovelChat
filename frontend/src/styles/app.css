@@ -1963,3 +1963,32 @@ body.resizing-task {
   background: #eaf5ee;
   color: #2f8f5b;
 }
+
+/* 工作流环节预览图（设计稿 / 分镜胶片 / 时间轴） */
+.wf-artifacts {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+
+.wf-artifact {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 240px;
+  text-decoration: none;
+}
+
+.wf-artifact img {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid rgba(43, 34, 51, 0.16);
+  background: #141824;
+  display: block;
+}
+
+.wf-artifact span {
+  font-size: 11px;
+  color: #6b625b;
+}

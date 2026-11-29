@@ -83,6 +83,7 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
             "key": stage.get("key"),
             "title": stage.get("title"),
             "status": stage.get("status"),
+            "artifacts": stage.get("artifacts") or [],
             "status_label": stage_defs.status_label(stage.get("status")),
             "summary": stage.get("summary") or "",
             "attempts": int(stage.get("attempts") or 0),
@@ -183,6 +184,16 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
     stage["status"] = "awaiting_review"
     stage["summary"] = str(outcome.get("summary") or "")[:2000]
     stage["data"] = outcome.get("data") or {}
+    # 需要看效果的环节：生成预览图给用户审核（设计稿/分镜胶片/时间轴）
+    try:
+        from services.workflow import artifacts as artifact_mod
+
+        stage["artifacts"] = artifact_mod.render_stage_preview(
+            flow_id, stage_key, str(stage.get("title") or stage_key), stage["data"],
+        )
+    except Exception:  # noqa: BLE001 - 预览失败不影响环节
+        logger.exception("工作流预览生成失败：%s/%s", flow_id, stage_key)
+        stage["artifacts"] = []
     # 保留这一轮的修改意见，审核面板能看到"按什么意见改的"
     stage["review"] = {"decision": "", "note": str(note or "")[:800], "at": ""}
     # 首环节的方案里如果给了环节拆分建议，先应用，让用户在审核时看到可调整的环节表

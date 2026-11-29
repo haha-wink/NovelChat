@@ -61,6 +61,21 @@
     <div v-if="current" class="wf-current">
       <p class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
 
+      <div v-if="current.artifacts?.length" class="wf-artifacts">
+        <a
+          v-for="artifact in current.artifacts"
+          :key="artifact.url"
+          class="wf-artifact"
+          :href="artifact.url"
+          target="_blank"
+          rel="noreferrer"
+          :title="artifact.label"
+        >
+          <img :src="artifact.url" :alt="artifact.label" loading="lazy" />
+          <span>{{ artifact.label }}</span>
+        </a>
+      </div>
+
       <details v-if="current.data_preview" class="wf-data">
         <summary>本环节产物</summary>
         <pre>{{ pretty(current.data_preview) }}</pre>
