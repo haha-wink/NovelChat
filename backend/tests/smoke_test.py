@@ -3108,7 +3108,31 @@ def workflow_checks() -> None:
                 break
             manager.review(flow_id, decision="approve")
         flow = manager.get(flow_id)
-        check("工作流：全部环节通过后流程完成", flow["status"] == "done", flow["status"])
+        check("工作流：全部环节通过后进入「待完成」",
+              flow["status"] == "awaiting_final", flow["status"])
+        # 待完成时仍可回退任意环节（用户没点完成）
+        rollback = manager.review(flow_id, decision="reject", jump_to="storyboard", note="回退重做")
+        flow = manager.get(flow_id)
+        check("工作流：待完成时可回退到任意环节",
+              rollback.get("ok") and flow["current"] == 2
+              and flow["stages"][2]["status"] == "awaiting_review",
+              f"{flow['current']}/{flow['stages'][2]['status']}")
+        refuse = manager.complete(flow_id)
+        check("工作流：有环节没通过时不能点完成", not refuse.get("ok"), str(refuse)[:80])
+        for _ in range(8):
+            flow = manager.get(flow_id)
+            if flow["status"] == "awaiting_final":
+                break
+            current = flow["stages"][flow["current"]]
+            if current["status"] != "awaiting_review":
+                break
+            manager.review(flow_id, decision="approve")
+        done = manager.complete(flow_id)
+        flow = manager.get(flow_id)
+        check("工作流：点完成后才真正结束",
+              done.get("ok") and flow["status"] == "done", flow["status"])
+        blocked = manager.review(flow_id, decision="reject", jump_to="outline")
+        check("工作流：完成后不能再回退", not blocked.get("ok"), str(blocked)[:80])
 
         # 跳回：从已通过的流程里跳回分镜重做
         flow2 = manager.start(conversation_id="conv_wf_test2", shelf_id="", user_id="u",
@@ -3137,6 +3161,14 @@ def workflow_checks() -> None:
         check("spec：转成分镜 dict（角色描述映射到角色卡真名）",
               len(board["rows"]) == 2 and board["rows"][1]["cast"] == ["林晚", "沈砚"],
               str(board["rows"])[:120])
+
+        # 已完成的工作流也能重新打开再回退（给用户后悔药）
+        reopened = manager.reopen(flow_id)
+        flow = manager.get(flow_id)
+        check("工作流：完成后可以重新打开", reopened.get("ok")
+              and flow["status"] == "awaiting_final", flow["status"])
+        again = manager.review(flow_id, decision="reject", jump_to="outline", note="再改一版")
+        check("工作流：重新打开后可以回退任意环节", again.get("ok"), str(again)[:100])
     finally:
         executor.run_stage = original_run
         manager._advance_async = original_advance

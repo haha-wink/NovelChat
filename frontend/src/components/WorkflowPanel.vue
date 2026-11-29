@@ -114,9 +114,22 @@
       </span>
     </div>
 
-    <p v-if="flow.status === 'done'" class="wf-done">
-      全部环节已通过，成片在任务栏里；确认成片后这条流程就完成了。
-    </p>
+    <div v-if="flow.status === 'awaiting_final'" class="wf-final">
+      <p class="wf-final-text">
+        所有环节都通过了。点「完成」收尾；<strong>完成之前</strong>你仍然可以点任意环节的
+        「重做」回退到那一环重来。
+      </p>
+      <button class="primary" :disabled="busy" @click="completeWorkflow">
+        {{ busy ? '提交中…' : '完成' }}
+      </button>
+    </div>
+
+    <div v-if="flow.status === 'done'" class="wf-done">
+      <p>这条工作流已完成。成片在任务栏里；如果还想改，可以重新打开、回退到任意环节重做。</p>
+      <button class="ghost small" :disabled="busy" @click="reopenWorkflow">
+        {{ busy ? '提交中…' : '重新打开（可回退重做）' }}
+      </button>
+    </div>
     <p v-if="error" class="wf-error">{{ error }}</p>
   </section>
 </template>
@@ -206,6 +219,46 @@ async function refreshJob() {
   }
 }
 
+async function reopenWorkflow() {
+  if (!flow.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.value.id}/reopen`, { method: 'POST' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      error.value = data.detail || data.error || '重新打开失败'
+      return
+    }
+    await load()
+  } catch (err) {
+    error.value = `重新打开失败：${err?.message || err}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function completeWorkflow() {
+  if (!flow.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.value.id}/complete`, { method: 'POST' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      error.value = data.detail || data.error || '完成没提交上'
+      return
+    }
+    await load()
+    await loadTasks()
+    ensureTaskPolling()
+  } catch (err) {
+    error.value = `完成失败：${err?.message || err}`
+  } finally {
+    busy.value = false
+  }
+}
+
 async function confirmJob() {
   if (!jobId.value || confirming.value) return
   confirming.value = true
@@ -230,6 +283,7 @@ async function confirmJob() {
 const flowStateText = computed(() => ({
   running: '进行中',
   awaiting_review: '待审核',
+  awaiting_final: '待完成',
   done: '已完成',
   cancelled: '已取消',
   failed: '失败'
@@ -341,8 +395,9 @@ function jump(key) {
 
 function canJump(stage, index) {
   if (!flow.value) return false
-  if (flow.value.status === 'done') return false
-  return index < (flow.value.current || 0) || stage.status === 'approved'
+  // 只有「完成 / 已取消」之后才不能再回退；其余任何时候都能回到任意子环节
+  if (['done', 'cancelled'].includes(flow.value.status)) return false
+  return stage.status !== 'running'
 }
 
 function pretty(raw) {

@@ -1859,6 +1859,15 @@ body.resizing-task {
   color: #2f8f5b;
 }
 
+.wf-done p {
+  margin: 0 0 6px;
+}
+
+.wf-done button {
+  color: #2f8f5b;
+  border-color: rgba(47, 143, 91, 0.4);
+}
+
 .wf-plan {
   margin-top: 8px;
   padding: 8px 10px;
@@ -1933,4 +1942,24 @@ body.resizing-task {
 .wf-job-link {
   color: #3c5a9e;
   font-size: 12px;
+}
+
+.wf-final {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid rgba(47, 143, 91, 0.35);
+  border-radius: 10px;
+  background: rgba(47, 143, 91, 0.07);
+}
+
+.wf-final-text {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #2f6b4a;
+}
+
+.wf-state.is-awaiting_final {
+  background: #eaf5ee;
+  color: #2f8f5b;
 }

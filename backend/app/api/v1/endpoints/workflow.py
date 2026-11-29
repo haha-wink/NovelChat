@@ -69,6 +69,32 @@ async def workflow_review(flow_id: str, payload: dict) -> dict:
     return result
 
 
+@router.post("/workflow/{flow_id}/complete")
+async def workflow_complete(flow_id: str) -> dict:
+    """用户点「完成」：所有环节通过后收尾；完成前都能回退任意环节。"""
+    from services.workflow import manager
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager.complete, flow_id)
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "完成失败")
+    return result
+
+
+@router.post("/workflow/{flow_id}/reopen")
+async def workflow_reopen(flow_id: str) -> dict:
+    """已完成的工作流重新打开（回到待完成），方便回退改环节。"""
+    from services.workflow import manager
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager.reopen, flow_id)
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "重新打开失败")
+    return result
+
+
 @router.post("/workflow/{flow_id}/cancel")
 async def workflow_cancel(flow_id: str) -> dict:
     from services.workflow import manager

@@ -271,11 +271,13 @@ def review(
             return {"ok": False, "error": "这个环节还没到审核阶段"}
         stage["status"] = "approved"
         stage["review"] = {"decision": "approved", "note": note, "at": _now()}
-        # 最后环节通过 = 整条流程完成（成片已交给任务栏，最终人工确认）
+        # 最后环节通过：进入「待完成」，用户点「完成」才真正收尾（之前仍可回退任意环节）
         if index >= len(stages) - 1:
-            db.update_work_flow(flow_id, stages=stages, current=index, status="done")
-            return {"ok": True, "flow": public(get(flow_id)), "done": True,
-                    "message": "全部环节都通过了，成片任务在任务栏里，确认成片后这条流程就完成了。"}
+            db.update_work_flow(flow_id, stages=stages, current=index,
+                                status="awaiting_final")
+            return {"ok": True, "flow": public(get(flow_id)), "awaiting_final": True,
+                    "message": ("全部环节都通过了，成片任务在任务栏里。确认成片后点「完成」收尾；"
+                                "现在还可以点任意环节的「重做」回退。")}
         # 首环节通过时，如果用户对环节数量/拆分有反馈，先按反馈重建环节表
         plan = plan_from_user
         if index == 0 and plan:
@@ -305,6 +307,37 @@ def review(
     return {"ok": True, "flow": public(get(flow_id)),
             "message": f"已按意见重做「{stages[index].get('title')}」。" if decision == "reject"
                        else f"已跳回「{stages[index].get('title')}」重做。"}
+
+
+def complete(flow_id: str) -> dict:
+    """用户点「完成」：整条工作流收尾（完成前都能回退任意环节）。"""
+    flow = get(flow_id)
+    if not flow:
+        return {"ok": False, "error": "工作流不存在"}
+    status = str(flow.get("status") or "")
+    if status == "done":
+        return {"ok": True, "flow": public(flow), "message": "这条工作流已经完成了。"}
+    if status not in ("awaiting_final", "running", "awaiting_review"):
+        return {"ok": False, "error": "这条工作流不能完成（已取消或失败）"}
+    stages = flow.get("stages") or []
+    waiting = [item for item in stages if str(item.get("status")) not in ("approved", "done")]
+    if waiting:
+        return {"ok": False, "error": "还有环节没通过，先把它们跑完再完成"}
+    db.update_work_flow(flow_id, status="done")
+    return {"ok": True, "flow": public(get(flow_id)), "done": True,
+            "message": "工作流已完成。成片任务在任务栏里，可以确认出片/看视频。"}
+
+
+def reopen(flow_id: str) -> dict:
+    """把已完成的工作流重新打开（回到「待完成」），完成前可回退任意环节。"""
+    flow = get(flow_id)
+    if not flow:
+        return {"ok": False, "error": "工作流不存在"}
+    if str(flow.get("status")) not in ("done",):
+        return {"ok": False, "error": "只有已完成的工作流需要重新打开"}
+    db.update_work_flow(flow_id, status="awaiting_final")
+    return {"ok": True, "flow": public(get(flow_id)),
+            "message": "已重新打开：现在可以点任意环节的「重做」回退，改完再点「完成」。"}
 
 
 def cancel(flow_id: str) -> dict:
@@ -378,6 +411,21 @@ def handle_chat_command(conversation_id: str, text: str, *, shelf_id: str = "",
     if not flow:
         return None
     flow_status = str(flow.get("status") or "")
+    if flow_status == "awaiting_final":
+        if any(word in str(text or "") for word in ("完成", "收尾", "就这样", "确认成片", "结束")):
+            result = complete(str(flow.get("id")))
+            if not result.get("ok"):
+                return {"reply": f"还不能完成：{result.get('error')}", "flow": public(flow)}
+            return {"reply": str(result.get("message") or "工作流已完成。"),
+                    "flow": public(get(str(flow.get("id"))))}
+        command = parse_review_command(text)
+        if command and command.get("jump_to"):
+            result = review(str(flow.get("id")), decision="reject",
+                            note=str(command.get("note") or ""),
+                            jump_to=str(command.get("jump_to")))
+            return {"reply": str(result.get("message") or "已回退。"), "flow": result.get("flow")}
+        return {"reply": "所有环节都通过了：点「完成」收尾，或说「跳回分镜」回退到任意环节。",
+                "flow": public(flow)}
     if flow_status != "awaiting_review":
         return None
     command = parse_review_command(text)
@@ -410,6 +458,6 @@ def handle_chat_command(conversation_id: str, text: str, *, shelf_id: str = "",
 
 
 __all__ = [
-    "active", "cancel", "get", "handle_chat_command", "latest", "looks_like_mv",
+    "active", "cancel", "complete", "get", "handle_chat_command", "latest", "looks_like_mv",
     "parse_review_command", "public", "review", "start",
 ]
