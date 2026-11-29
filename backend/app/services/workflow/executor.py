@@ -34,7 +34,8 @@ _SCHEMAS = {
   "opening": "开场怎么演",
   "ending": "结尾怎么演（首尾呼应）",
   "constraints": ["必须满足的硬约束"],
-  "cannot_do": ["渲染器做不到、需要用户决定的点"]
+  "cannot_do": ["渲染器做不到、需要用户决定的点"],
+  "stages": [{"title": "环节名", "goal": "这个环节要交付什么"}]
 }""",
     "design": """{
   "style": "风格键（watercolor|ink|pixel|neon|film|noir|pastel|anime|sunset 之一）",
@@ -301,13 +302,19 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
 
     schema = _SCHEMAS.get(stage_key)
     if not schema:
-        return {"summary": f"{stage_key} 暂无执行器", "data": {}, "degraded": True}
+        # 用户自定义环节（step1..N）：按环节标题/目标用通用执行器跑
+        return _run_generic(flow, index, note)
 
     user_prompt = (
         f"{_task_context(flow, stage_key, note)}\n\n"
         f"请完成「{stages[index].get('title')}」这个环节：{stages[index].get('goal')}\n\n"
         f"严格按这个 JSON 结构输出（字段名不要改）：\n{schema}"
     )
+    if stage_key == "outline":
+        user_prompt += (
+            "\n注意：用户对流程/环节数量有反馈时，在 stages 里给出调整后的中间环节"
+            "（不含「整体编排」和「汇总拼接」，1~8 个）；没有反馈就省略 stages，默认 5 环节。"
+        )
     payload = _llm_json(_system_prompt(), user_prompt)
     degraded = not bool(payload)
     if degraded:
@@ -372,7 +379,45 @@ def _merge_sync(flow: dict, payload: dict) -> dict:
     return payload
 
 
+def _run_generic(flow: dict, index: int, note: str) -> dict:
+    """自定义环节：没有专用 schema 时，用环节标题/目标 + 前序产物做通用执行。"""
+    stages = flow.get("stages") or []
+    stage = stages[index] if index < len(stages) else {}
+    title = str(stage.get("title") or "")
+    goal = str(stage.get("goal") or "")
+    blob = title + goal
+    if any(word in blob for word in ("分镜", "镜头", "画面")):
+        schema = ('{"summary": "本环节交付了什么", "data": {"rows": [{"t0": 0, "t1": 3, '
+                  '"lyric": "歌词或段落名", "set": "背景", "cast": ["角色名"], '
+                  '"blocking": "站位", "event": "画面事件", "camera": "镜头", '
+                  '"transition": "转场", "fx": "特效"}]}}')
+    elif any(word in blob for word in ("时间轴", "节拍", "歌词", "配乐", "BPM", "bpm")):
+        schema = ('{"summary": "本环节交付了什么", "data": {"bpm": 154, "beats_per_line": 8, '
+                  '"duration": 24.0, "timeline": [{"t0": 0, "t1": 3, "lyric": "歌词", '
+                  '"beats": 8, "fx": [{"beat": 4, "kind": "tv_swap", "params": {}}]}]}}')
+    elif any(word in blob for word in ("角色", "场景", "风格", "设计", "配色", "造型")):
+        schema = ('{"summary": "本环节交付了什么", "data": {"style": "watercolor", '
+                  '"palette": ["#1F2550"], "sets": [{"name": "背景", "description": "画什么"}], '
+                  '"cast": [{"name": "角色名", "look": {"col": "#D97757"}, "props": ["flower"]}]}}')
+    else:
+        schema = ('{"summary": "本环节交付了什么（发给用户审核，2~3 句）", '
+                  '"data": {"这一步的结构化产物字段": "按环节目标自定"}}')
+    user_prompt = (
+        f"{_task_context(flow, str(stage.get('key') or ''), note)}\n\n"
+        f"请完成「{title}」这个环节：{goal}\n\n只输出 JSON：{schema}"
+    )
+    payload = _llm_json(_system_prompt(), user_prompt)
+    degraded = not bool(payload)
+    if degraded:
+        payload = {"summary": f"{title}：按需求完成（模型不可用，走兜底）", "data": {}}
+    data = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    summary = str(payload.get("summary") or "").strip() or f"{title}已完成，请审核。"
+    return {"summary": summary[:2000], "data": data, "degraded": degraded}
+
+
 def _summarize(stage_key: str, data: dict) -> str:
+    if stage_key not in _SCHEMAS:
+        return str(data.get("summary") or data.get("text") or "")
     if stage_key == "outline":
         return (f"世界：{data.get('world') or '—'}；背景锁："
                 f"{(data.get('background_lock') or {}).get('set') or '—'}；"
@@ -397,7 +442,11 @@ def _assemble(flow: dict) -> dict:
 
     spec = build_spec(flow)
     if not spec.get("storyboard", {}).get("rows"):
-        return {"summary": "分镜是空的，没法出片", "data": {}, "degraded": True}
+        # 用户自定义环节只交付了时间轴/歌词时：按时间轴切成逐句分镜，保证能出片
+        spec["storyboard"]["rows"] = _rows_from_timeline(spec.get("sync") or {})
+    if not spec.get("storyboard", {}).get("rows"):
+        return {"summary": "前序环节里既没有分镜也没有时间轴，没法出片（请驳回补一个分镜环节）",
+                "data": {}, "degraded": True}
 
     bpm = float((spec.get("sync") or {}).get("bpm") or 0) or 0.0
     duration = float((spec.get("sync") or {}).get("duration") or 0)
@@ -452,6 +501,26 @@ def _assemble(flow: dict) -> dict:
     }
 
 
+def _rows_from_timeline(sync: dict) -> list[dict]:
+    """没有分镜环节时，用时间轴切出逐句分镜（保证自定义环节也能出片）。"""
+    rows: list[dict] = []
+    background = ""
+    for index, item in enumerate(sync.get("timeline") or []):
+        if not isinstance(item, dict):
+            continue
+        t0 = float(item.get("t0") or 0)
+        t1 = float(item.get("t1") or t0 + 3)
+        rows.append({
+            "t0": round(t0, 2), "t1": round(t1, 2),
+            "lyric": str(item.get("lyric") or f"第 {index + 1} 句"),
+            "set": str(item.get("set") or background),
+            "cast": [], "blocking": "", "event": "",
+            "camera": "中景" if index % 2 == 0 else "全景",
+            "transition": "切", "fx": "",
+        })
+    return rows
+
+
 def build_spec(flow: dict) -> dict:
     """工作流已通过环节 → 渲染 spec（engine.create_job(spec=...) 用）。"""
     approved = {
@@ -460,9 +529,27 @@ def build_spec(flow: dict) -> dict:
         if str(stage.get("status") or "") in ("approved", "done", "awaiting_review")
     }
     outline = approved.get("outline") or {}
-    design = approved.get("design") or {}
-    storyboard = approved.get("storyboard") or {}
-    sync = approved.get("sync") or {}
+    datas = [data for data in approved.values() if isinstance(data, dict)]
+
+    def _pick(predicate) -> dict:
+        return next((data for data in datas if predicate(data)), {})
+
+    # 默认方案有语义 key；用户自定义环节按产物内容识别设计稿/分镜/时间轴
+    design = approved.get("design") or _pick(
+        lambda data: any(key in data for key in ("style", "sets", "palette")))
+    storyboard = approved.get("storyboard") or _pick(
+        lambda data: isinstance(data.get("rows"), list) and bool(data.get("rows")))
+    if not storyboard:
+        for data in datas:
+            for field in ("rows", "shots", "scenes", "beats"):
+                items = data.get(field)
+                if isinstance(items, list) and items and isinstance(items[0], dict):
+                    storyboard = {"rows": items}
+                    break
+            if storyboard:
+                break
+    sync = approved.get("sync") or _pick(
+        lambda data: "timeline" in data or "bpm" in data)
 
     # 角色：把设计阶段/大纲里的名字对上书架角色卡；对不上就交给引擎按 prompt 选
     cast_names = [

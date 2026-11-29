@@ -1858,3 +1858,54 @@ body.resizing-task {
 .wf-done {
   color: #2f8f5b;
 }
+
+.wf-plan {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px dashed rgba(217, 119, 87, 0.4);
+  border-radius: 10px;
+  background: rgba(255, 247, 238, 0.7);
+}
+
+.wf-plan-head {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: #8a5a3f;
+}
+
+.wf-plan-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.wf-plan-row input {
+  flex: 1;
+  padding: 4px 8px;
+  border: 1px solid rgba(43, 34, 51, 0.16);
+  border-radius: 6px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.wf-plan-del,
+.wf-plan-add {
+  border: 1px solid rgba(217, 119, 87, 0.45);
+  background: #fff;
+  color: #b8502f;
+  border-radius: 6px;
+  font-size: 12px;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.wf-plan-add {
+  margin-top: 2px;
+}
+
+.wf-plan-hint {
+  margin: 6px 0 0;
+  font-size: 11px;
+  color: #9a8f86;
+  line-height: 1.5;
+}

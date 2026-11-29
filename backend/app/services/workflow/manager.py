@@ -180,6 +180,15 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
     stage["data"] = outcome.get("data") or {}
     # 保留这一轮的修改意见，审核面板能看到"按什么意见改的"
     stage["review"] = {"decision": "", "note": str(note or "")[:800], "at": ""}
+    # 首环节的方案里如果给了环节拆分建议，先应用，让用户在审核时看到可调整的环节表
+    if stage_key == "outline":
+        plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
+        if plan:
+            rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
+            db.update_work_flow(flow_id, stages=rebuilt, current=0,
+                                status="awaiting_review")
+            logger.info("工作流 %s：首环节建议 %d 个环节", flow_id, len(rebuilt))
+            return
     # 汇总环节产出的是渲染任务：流程仍是"等人工确认成片"，任务进度由任务栏负责
     db.update_work_flow(flow_id, stages=stages, current=index,
                         status="awaiting_review")
@@ -203,6 +212,27 @@ def _advance_async(flow_id: str, stage_key: str, *, note: str = "") -> None:
 
 
 # ---------------------------------------------------------------------------
+# 环节方案（默认 5 环节，用户反馈后调整数量/名称）
+# ---------------------------------------------------------------------------
+def apply_plan(flow_id: str, middle: list[dict]) -> dict:
+    """把中间环节换成用户确认的方案：固定首尾，中间 1~8 个。"""
+    flow = get(flow_id)
+    if not flow:
+        return {"ok": False, "error": "工作流不存在"}
+    plan = stage_defs.normalize_plan(middle)
+    if not plan:
+        return {"ok": False, "error": "环节方案是空的（至少保留 1 个中间环节）"}
+    stages = flow.get("stages") or []
+    first = stages[0] if stages else stage_defs.make_stage(
+        "outline", stage_defs.stage_title("outline"), stage_defs.stage_goal("outline"))
+    rebuilt = [first] + stage_defs.build_plan(plan)[1:-1] + [
+        stage_defs.build_plan(plan)[-1]]
+    db.update_work_flow(flow_id, stages=rebuilt, current=0,
+                        status="awaiting_review" if str(first.get("status")) == "awaiting_review" else "running")
+    return {"ok": True, "flow": public(get(flow_id))}
+
+
+# ---------------------------------------------------------------------------
 # 审核
 # ---------------------------------------------------------------------------
 def review(
@@ -212,6 +242,7 @@ def review(
     note: str = "",
     jump_to: str = "",
     stage_key: str = "",
+    stages: Optional[list[dict]] = None,
 ) -> dict:
     """审核一个环节：approve 进下一环节；reject/jump 带意见重跑。"""
     flow = get(flow_id)
@@ -219,6 +250,7 @@ def review(
         return {"ok": False, "error": "工作流不存在"}
     if str(flow.get("status") or "") in ("done", "cancelled"):
         return {"ok": False, "error": "这条工作流已经结束了"}
+    plan_from_user = stage_defs.normalize_plan(stages) if stages is not None else []
     stages = list(flow.get("stages") or [])
     target_key = jump_to or stage_key or (stages[int(flow.get("current") or 0)].get("key"))
     index = _stage_index(flow, target_key)
@@ -239,6 +271,16 @@ def review(
             db.update_work_flow(flow_id, stages=stages, current=index, status="done")
             return {"ok": True, "flow": public(get(flow_id)), "done": True,
                     "message": "全部环节都通过了，成片任务在任务栏里，确认成片后这条流程就完成了。"}
+        # 首环节通过时，如果用户对环节数量/拆分有反馈，先按反馈重建环节表
+        plan = plan_from_user
+        if index == 0 and plan:
+            rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
+            db.update_work_flow(flow_id, stages=rebuilt, current=1, status="running")
+            _advance_async(flow_id, str(rebuilt[1].get("key")))
+            return {"ok": True, "flow": public(get(flow_id)), "next": str(rebuilt[1].get("key")),
+                    "message": (f"环节按你的反馈调整为 {len(rebuilt)} 个："
+                                + " → ".join(str(item.get("title")) for item in rebuilt)
+                                + f"。接着做「{rebuilt[1].get('title')}」。")}
         next_key = str(stages[index + 1].get("key"))
         db.update_work_flow(flow_id, stages=stages, current=index + 1, status="running")
         _advance_async(flow_id, next_key)
@@ -271,10 +313,40 @@ def cancel(flow_id: str) -> dict:
 # ---------------------------------------------------------------------------
 # 聊天里的自然语言审核（用户懒得点按钮时）
 # ---------------------------------------------------------------------------
+def _parse_stage_plan(text: str) -> list[dict]:
+    """从「分成 4 步：编排→设计→特效→成片」这类话里解出中间环节。"""
+    body = " ".join(str(text or "").split())
+    if not body or not any(word in body for word in ("环节", "步骤", "步", "拆成", "分成", "阶段")):
+        return []
+    segment = re.split(r"[：:]", body, maxsplit=1)[-1]
+    parts = [
+        part.strip(" 「」\"'。")
+        for part in re.split(r"→|->|»|、|,|，|;|；", segment)
+        if part.strip()
+    ]
+    titles: list[str] = []
+    for part in parts:
+        part = re.sub(r"^(?:第?[一二三四五六七八九十\d]+个?(?:环节|步骤|阶段)?[：:]?)", "", part).strip()
+        part = re.sub(r"^(?:环节|步骤|阶段)[：:]?", "", part).strip()
+        if not part or len(part) > 12:
+            continue
+        if part in ("整体编排", "汇总拼接", "编排", "成片", "出片", "汇总", "对接"):
+            continue
+        if part not in titles:
+            titles.append(part)
+    if len(titles) < 1:
+        return []
+    return [{"title": title, "goal": f"按用户反馈完成「{title}」"} for title in titles[:8]]
+
+
 def parse_review_command(text: str) -> Optional[dict]:
     body = " ".join(str(text or "").split())
     if not body or len(body) > 200:
         return None
+
+    plan = _parse_stage_plan(body)
+    if plan:
+        return {"decision": "keep", "stage_plan": plan, "note": body}
 
     jump_to = ""
     for word, key in _JUMP_WORDS.items():
@@ -310,6 +382,17 @@ def handle_chat_command(conversation_id: str, text: str, *, shelf_id: str = "",
         if current.get("key") == "assembly":
             return None
         command = {"decision": "reject", "note": str(text)[:800]}
+    if command.get("stage_plan"):
+        applied = apply_plan(str(flow.get("id")), command["stage_plan"])
+        if not applied.get("ok"):
+            return {"reply": f"调整环节失败：{applied.get('error')}", "flow": public(flow)}
+        titles = " → ".join(
+            str(item.get("title")) for item in applied["flow"]["stages"])
+        return {
+            "reply": f"已按你的反馈把环节调整为 {len(applied['flow']['stages'])} 个：{titles}。"
+                     "继续点「通过」或说「通过」开始下一个环节。",
+            "flow": applied["flow"],
+        }
     result = review(
         str(flow.get("id")),
         decision=str(command.get("decision") or "reject"),

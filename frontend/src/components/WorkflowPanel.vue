@@ -27,6 +27,37 @@
       </li>
     </ol>
 
+    <div
+      v-if="current && current.key === 'outline' && current.status === 'awaiting_review'"
+      class="wf-plan"
+    >
+      <p class="wf-plan-head">环节设置：默认 5 个，可按这轮对接的反馈增减/改名</p>
+      <div v-for="(item, index) in planDraft" :key="index" class="wf-plan-row">
+        <input
+          v-model="item.title"
+          :disabled="busy"
+          maxlength="20"
+          placeholder="环节名（如：特效设计）"
+          @input="planEdited = true"
+        />
+        <button
+          class="wf-plan-del"
+          :disabled="busy || planDraft.length <= 1"
+          title="删掉这个环节"
+          @click="removeStep(index)"
+        >×</button>
+      </div>
+      <button
+        class="wf-plan-add"
+        :disabled="busy || planDraft.length >= 8"
+        @click="addStep"
+      >＋ 添加环节</button>
+      <p class="wf-plan-hint">
+        共 {{ planDraft.length + 2 }} 个环节（含「整体编排」「汇总拼接」）。
+        也可以直接说：分成 4 步：设计→特效→分镜
+      </p>
+    </div>
+
     <div v-if="current" class="wf-current">
       <p class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
 
@@ -91,6 +122,9 @@ const current = computed(() => {
   return flow.value.stages[index] || null
 })
 
+const planDraft = ref([])
+const planEdited = ref(false)
+
 const jobId = computed(() => {
   const stage = flow.value?.stages?.find((item) => item.key === 'assembly')
   if (!stage?.data_preview) return ''
@@ -122,10 +156,34 @@ async function load() {
     const data = await response.json()
     flow.value = data.flow || null
     if (flow.value) hidden.value = false
+    syncPlanDraft()
     error.value = ''
   } catch (err) {
     // 轮询失败静默，下一轮再试
   }
+}
+
+function syncPlanDraft() {
+  if (planEdited.value) return
+  const stages = flow.value?.stages || []
+  if (!stages.length || stages[0]?.key !== 'outline') return
+  if (stages[0].status !== 'awaiting_review') return
+  planDraft.value = stages.slice(1, -1).map((item) => ({
+    title: item.title || '',
+    goal: item.goal || '',
+  }))
+}
+
+function addStep() {
+  if (planDraft.value.length >= 8) return
+  planDraft.value.push({ title: '', goal: '' })
+  planEdited.value = true
+}
+
+function removeStep(index) {
+  if (planDraft.value.length <= 1) return
+  planDraft.value.splice(index, 1)
+  planEdited.value = true
 }
 
 async function submit(payload) {
@@ -153,7 +211,15 @@ async function submit(payload) {
 }
 
 function approve() {
-  submit({ decision: 'approve' })
+  const payload = { decision: 'approve', note: note.value.trim() }
+  if (current.value?.key === 'outline') {
+    const stages = planDraft.value
+      .map((item) => ({ title: (item.title || '').trim(), goal: (item.goal || '').trim() }))
+      .filter((item) => item.title)
+    if (stages.length) payload.stages = stages
+  }
+  planEdited.value = false
+  submit(payload)
 }
 
 function reject() {
@@ -162,6 +228,7 @@ function reject() {
 }
 
 function jump(key) {
+  planEdited.value = false
   submit({ decision: 'reject', jump_to: key, note: note.value.trim() })
 }
 

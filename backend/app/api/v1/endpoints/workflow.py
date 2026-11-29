@@ -50,6 +50,7 @@ async def workflow_review(flow_id: str, payload: dict) -> dict:
             note=str(payload.get("note") or ""),
             jump_to=str(payload.get("jump_to") or ""),
             stage_key=str(payload.get("stage_key") or ""),
+            stages=payload.get("stages") if isinstance(payload.get("stages"), list) else None,
         )
     )
     if not result.get("ok"):

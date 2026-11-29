@@ -3305,6 +3305,109 @@ def design_fx_checks() -> None:
             dbmod.delete_work_flow(flow_id)
 
 
+def dynamic_stage_checks() -> None:
+    """默认 5 环节；首环节审核时可按用户反馈调整数量（chat / API 两条路）。"""
+    from services.workflow import executor, manager, stages
+
+    defaults = stages.default_stages()
+    check("环节：默认 5 个（编排 + 3 中间 + 汇总）",
+          [item["title"] for item in defaults] == [
+              "整体编排", "场景·角色·风格设计", "分镜预设", "歌词节拍串联", "汇总拼接"],
+          str([item["title"] for item in defaults]))
+
+    plan = stages.build_plan([{"title": "角色设计", "goal": "定人"},
+                              {"title": "特效设计", "goal": "定特效"}])
+    check("环节：自定义方案固定首尾、中间可增减",
+          [item["key"] for item in plan] == ["outline", "step1", "step2", "assembly"],
+          str([item["key"] for item in plan]))
+    check("环节：口述拆分能解析出中间环节",
+          [item["title"] for item in manager._parse_stage_plan(
+              "分成 3 个环节：角色设计→特效设计→分镜")] == ["角色设计", "特效设计", "分镜"],
+          str(manager._parse_stage_plan("分成 3 个环节：角色设计→特效设计→分镜")))
+
+    original_run = executor.run_stage
+    original_advance = manager._advance_async
+    flow_id = ""
+    try:
+        # 通用执行器：自定义环节也能出结构化产物（不落成"暂无执行器"）
+        flow = {
+            "task": "做一支车站 MV", "stages": stages.build_plan(
+                [{"title": "角色设计", "goal": "定角色"}]),
+            "assets": [], "conversation_id": "conv_dyn", "shelf_id": "",
+        }
+        original_llm = executor._llm_json
+        executor._llm_json = lambda system, user, **kwargs: {
+            "summary": "角色设计完成：林晚（女主）", "data": {"cast": ["林晚"]}}
+        try:
+            outcome = executor.run_stage(flow, "step1")
+        finally:
+            executor._llm_json = original_llm
+        check("环节：自定义环节走通用执行器",
+              outcome.get("summary", "").startswith("角色设计完成")
+              and outcome.get("data", {}).get("cast") == ["林晚"], str(outcome)[:120])
+
+        # API 审核时带 stages：通过首环节后按新方案重建环节表
+        executor.run_stage = lambda flow, key, note="": {
+            "summary": f"{key} 完成", "data": {}, "degraded": False}
+        manager._advance_async = lambda flow_id, key, note="": manager._run_and_save(
+            flow_id, key, note=note)
+        flow = manager.start(conversation_id="conv_dyn_test", shelf_id="", user_id="u",
+                             text="做一支车站 MV")
+        flow_id = flow["id"]
+        result = manager.review(flow_id, decision="approve", stages=[
+            {"title": "角色设计", "goal": "定角色"},
+            {"title": "特效设计", "goal": "定特效"},
+            {"title": "分镜", "goal": "出分镜"},
+        ])
+        flow = manager.get(flow_id)
+        check("环节：审核首环节时按反馈重建环节表",
+              result.get("ok") and len(flow["stages"]) == 5
+              and [item["title"] for item in flow["stages"]] == [
+                  "整体编排", "角色设计", "特效设计", "分镜", "汇总拼接"],
+              str([item.get("title") for item in flow["stages"]]))
+        check("环节：新方案的下一个环节在跑",
+              flow["current"] == 1
+              and flow["stages"][1]["status"] == "awaiting_review",
+              f"{flow['current']}/{flow['stages'][1]['status']}")
+
+        # 聊天里改环节：不重跑首环节，只调整方案
+        flow2 = manager.start(conversation_id="conv_dyn_chat", shelf_id="", user_id="u",
+                              text="做一支车站 MV")
+        flow2_id = flow2["id"]
+        reply = manager.handle_chat_command(
+            "conv_dyn_chat", "分成 3 个环节：角色设计→特效设计→分镜")
+        flow2 = manager.get(flow2_id)
+        check("环节：聊天说「分成 N 步」也能调整",
+              reply and "调整为" in reply.get("reply", "")
+              and len(flow2["stages"]) == 5, str(reply)[:120])
+        manager.cancel(flow2_id)
+
+        # 自定义环节的产物能被汇总环节识别（不依赖固定 key）
+        custom_flow = {"stages": [
+            {"key": "outline", "status": "approved",
+             "data": {"background_lock": {"set": "车站"}, "motif": "小花"}},
+            {"key": "step1", "status": "approved",
+             "data": {"style": "watercolor", "cast": [{"name": "林晚", "look": {}}]}},
+            {"key": "step2", "status": "approved",
+             "data": {"rows": [{"t0": 0, "t1": 3, "lyric": "第一句", "cast": ["林晚"]}]}},
+            {"key": "step3", "status": "approved",
+             "data": {"bpm": 154, "duration": 3.0,
+                      "timeline": [{"t0": 0, "t1": 3, "lyric": "第一句", "beats": 8, "fx": []}]}},
+            {"key": "assembly", "status": "pending", "data": {}},
+        ]}
+        custom_spec = executor.build_spec(custom_flow)
+        check("环节：自定义环节的产物也能被汇总识别",
+              len(custom_spec["storyboard"]["rows"]) == 1
+              and custom_spec["sync"].get("bpm") == 154
+              and custom_spec.get("style") == "watercolor",
+              str(custom_spec)[:140])
+    finally:
+        executor.run_stage = original_run
+        manager._advance_async = original_advance
+        if flow_id:
+            dbmod.delete_work_flow(flow_id)
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -8232,6 +8335,7 @@ def main() -> int:
     story_mv_checks()
     cast_checks()
     workflow_checks()
+    dynamic_stage_checks()
     design_fx_checks()
     scene_author_checks()
     task_cleanup_checks()
