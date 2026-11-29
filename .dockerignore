@@ -1,4 +1,9 @@
 # 构建镜像时排除的东西（不影响宿主机，只影响 docker build 上下文）
+#
+# ⚠️ 注意：compose 里两个服务的构建上下文分别是 ./backend 和 ./frontend，
+#    所以实际生效的是 backend/.dockerignore 与 frontend/.dockerignore。
+#    本文件只在「以仓库根为上下文」构建时才起作用，留着是为了那种用法不至于
+#    把 1GB 的 data/ 和 Windows 版 node_modules 传给 docker。
 
 # 依赖与产物
 **/node_modules

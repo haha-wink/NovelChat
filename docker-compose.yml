@@ -1,34 +1,85 @@
-# 一键起容器：后端 :8000 + 前端 :8080
+# =============================================================================
+# 一键起容器：前端 nginx :8080（对外）+ 后端 FastAPI :8001（对外；容器内仍是 8000）
+# 本地开发用 8000/5173，两边不抢端口、也不共用 SQLite（本地 backend/data，Docker backend/data-docker）
 #
 #   docker compose up -d --build
 #   打开 http://localhost:8080
 #
-# 前置：
-#   1. 先准备好 backend/.env（照 .env.example 填 DEEPSEEK_API_KEY）
-#   2. 本地模型（bge-small-zh / Erlangshen）放在 backend/data/models，
-#      首次跑请先在宿主机执行 scripts/fetch_model.ps1 与 fetch_emotion_model.py，
-#      或者把 data/models 一起挂进去（下面是挂整个 data 目录，模型自然带进去）
+# 轻量档（不装 torch，RAG 走词法检索，镜像约 250MB）：
+#   $env:INSTALL_ML="0"; docker compose up -d --build
 #
-# 注意：本机未安装 Docker，这份 compose 是给服务器部署准备的脚手架，未实测。
+# 前置：
+#   1. backend/.env 必须存在（照 .env.example 填 DEEPSEEK_API_KEY）
+#   2. 本地模型放在 backend/data/models（bge-small-zh / Erlangshen），
+#      INSTALL_ML=1 想要向量检索才需要；没有也会自动降级，聊天不受影响
+#
+# 数据都在 backend/data，整个目录挂进容器：升级镜像不丢书和聊天记忆。
+# =============================================================================
+name: novelchat
 
 services:
   backend:
-    build: ./backend
-    image: novelchat-backend
+    build:
+      context: ./backend
+      args:
+        # 1 = 完整功能（torch + 向量 RAG + ONNX 情绪）；0 = 纯轻量
+        INSTALL_ML: "${INSTALL_ML:-1}"
+        # 1 = 带动画渲染依赖（chrome + ffmpeg，约 340MB）
+        INSTALL_ANIMATION: "${INSTALL_ANIMATION:-0}"
+    image: novelchat-backend:latest
     env_file:
       - ./backend/.env
-    # 数据库、原文、模型、贴纸都在 data 里：挂出来，升级镜像不丢数据
+    environment:
+      # 容器内固定路径；等于代码默认值，写出来是为了显式化
+      DATA_DIR: /app/data
     volumes:
-      - ./backend/data:/app/data
+      # Docker 用独立副本（backend/data-docker），避免和本地 uvicorn 同时写同一个 SQLite。
+      # 升级镜像不丢数据；要灌入最新数据时重新拷一遍即可。
+      - ./backend/data-docker:/app/data
     ports:
-      - "8000:8000"
+      # 只给本机访问就改成 "127.0.0.1:8000:8000"
+      - "${BACKEND_PORT:-8000}:8000"
     restart: unless-stopped
+    # 应用要跑完建库 + 技能包体检才算健康；模型预热在后台线程，不挡健康检查
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5).status == 200 else 1)
+      interval: 30s
+      timeout: 6s
+      start_period: 60s
+      retries: 3
+    # 退出时给正在跑的对话/落盘留时间，避免 SQLite 半写
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   frontend:
-    build: ./frontend
-    image: novelchat-frontend
+    build:
+      context: ./frontend
+    image: novelchat-frontend:latest
     depends_on:
-      - backend
+      backend:
+        # 用 started 而不是 healthy：nginx 在启动时解析 upstream 域名，
+        # 后端容器只要已创建就能解析；等 healthy 会让首次启动多等一分钟，
+        # 且后端万一健康检查抖动，前端会直接起不来
+        condition: service_started
     ports:
-      - "8080:80"
+      - "${FRONTEND_PORT:-8080}:80"
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

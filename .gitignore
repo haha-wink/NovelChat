@@ -14,6 +14,7 @@ backend/.env
 # 注意用 `data/*` 而不是 `data/`：整个目录被忽略时，git 不会进去找例外规则，
 # 下面的 `!stickers` 就失效了。
 backend/data/*
+backend/data-docker/
 *.db
 *.db-shm
 *.db-wal
@@ -44,6 +45,7 @@ Thumbs.db
 
 # ---- 运行时缓存 / 调试残留 ----
 .dsh-ops-update-*.lock
+.build-logs/
 jieba.cache
 out.json
 \.idea/

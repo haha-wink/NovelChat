@@ -1,0 +1,24 @@
+# 构建上下文 = backend/ 目录本身
+# 这里列的东西不会发送给 docker 守护进程，也不会进镜像。
+
+# 运行时数据：只把贴纸打进镜像（Dockerfile 里有 COPY data/stickers），
+# 其余全部走 compose 的 volume —— 注意 data/animation 自己就有 800+MB / 2.4 万文件，
+# 要是把它们塞进构建上下文，每次 docker build 都要传一遍，慢到没法重建。
+data/*
+!data/stickers
+
+# 密钥：绝不能进镜像（compose 用 env_file 注入，不需要它出现在镜像里）
+.env
+.env.*
+!.env.example
+
+# Python 产物
+__pycache__/
+**/__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+
+# 测试与日志
+tests/
+*.log

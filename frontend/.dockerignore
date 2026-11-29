@@ -1,0 +1,12 @@
+# 构建上下文 = frontend/ 目录本身
+# 不排除的话，`COPY . .` 会把宿主机（Windows）的 node_modules 覆盖进容器，
+# 里面的 esbuild/rollup 是 win32 二进制，容器里 npm run build 直接崩。
+
+node_modules/
+dist/
+.ssr-check/
+
+# 测试与本地文件
+tests/
+*.log
+.DS_Store
