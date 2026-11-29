@@ -3207,6 +3207,15 @@ def workflow_checks() -> None:
     check("多角色：角色卡提供 castByName/castByKey",
           "castByName" in cast_mod.CAST_JS and "castByKey" in cast_mod.CAST_JS)
 
+    # 长片渲染：分段 clip 渲染（替代会卡死的多进程帧渲染）
+    check("长片渲染：分段按帧数上限切（12fps 每段 15s）",
+          animation_engine._segment_seconds(12) == 15.0
+          and animation_engine._segment_seconds(24) == 7.5,
+          f"{animation_engine._segment_seconds(12)}/{animation_engine._segment_seconds(24)}")
+    check("长片渲染：分段渲染器存在且走 clip 单进程",
+          callable(getattr(animation_engine, "_render_segmented", None)),
+          "missing _render_segmented")
+
 
 def design_fx_checks() -> None:
     """角色设计 + 逐句特效两个新技能，以及素材进工作流。"""

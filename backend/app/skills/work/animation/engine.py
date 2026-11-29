@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -546,25 +547,13 @@ def _real_render(job_id: str, project: Path) -> str:
     if chrome:
         cmd.append(f"--chrome={chrome}")
 
-    # 帧数多就走并行渲染（串行太慢：这块机器 1.1 秒/帧）
+    # 长片：分段渲染再拼接。
+    # 之前的多进程并行帧渲染在 Windows 上会卡死（多个 headless Chrome 抢 GPU，
+    # 20 分钟一帧不出），改成"每段一个 clip 进程、顺序渲染、最后 concat"，
+    # 每段都在单进程里完成，失败只影响这一段，重试也便宜。
     frames = int(duration * fps)
     if frames > 240:
-        attempts = 2
-        last_error = ""
-        for attempt in range(1, attempts + 1):
-            try:
-                return _render_parallel(job_id, project, duration, fps,
-                                        "", fast=fast)
-            except RuntimeError as exc:
-                last_error = str(exc)
-                if attempt < attempts:
-                    logger.warning("并行渲染失败，重试：%s", last_error[:200])
-                    _kill_leftover_chrome()
-                    _touch(job_id, STAGE_SCAFFOLD, note="重试渲染（上次失败）")
-                    time.sleep(3)
-                    continue
-                raise
-        raise RuntimeError(last_error)
+        return _render_segmented(job_id, project, duration, fps, fast=fast)
 
     target = project / "out" / "video.mp4"
     attempts = 2
@@ -2387,6 +2376,76 @@ def _encode_frames(job_id: str, project: Path, fps: int, audio: str = "") -> str
     if not out.exists():
         raise RuntimeError("编码结束但没找到 out/video.mp4")
     return str(out)
+
+
+def _segment_seconds(fps: int) -> float:
+    """每段最多 180 帧（12fps=15s / 24fps=7.5s），单段渲染约 1.5~3 分钟。"""
+    return max(4.0, 180.0 / max(1, fps))
+
+
+def _render_segmented(job_id: str, project: Path, duration: float, fps: int,
+                      fast: bool = False) -> str:
+    """把长片切成若干段，每段用 render.mjs --clip 单进程渲染，再 ffmpeg concat。"""
+    node = _which("node")
+    if not node:
+        raise RuntimeError("没有 node，无法渲染")
+    chrome = _find_chrome()
+
+    span = _segment_seconds(fps)
+    count = max(1, int(math.ceil(duration / span)))
+    segments_dir = project / "out" / "segments"
+    if segments_dir.exists():
+        shutil.rmtree(segments_dir, ignore_errors=True)
+    segments_dir.mkdir(parents=True, exist_ok=True)
+
+    size = ["--w=1280", "--h=720"] if fast else []
+    total_frames = max(1, int(duration * fps))
+    rendered_frames = 0
+
+    for index in range(count):
+        begin = index * span
+        end = min(duration, (index + 1) * span)
+        target = segments_dir / f"seg{index:02d}.mp4"
+        cmd = [node, "render.mjs", "--clip", f"--out={target}",
+               f"--range={begin:.2f}:{end:.2f}", f"--fps={fps}", *size]
+        if chrome:
+            cmd.append(f"--chrome={chrome}")
+        logger.info("分段渲染 %d/%d：%.1f~%.1f 秒", index + 1, count, begin, end)
+        _touch(job_id, STAGE_RENDER, progress=round(rendered_frames / total_frames, 3),
+               note=f"分段渲染 {index + 1}/{count}（{begin:.0f}~{end:.0f}s）")
+        timeout = _render_timeout(end - begin, fps)
+        code, output = _render_once(job_id, project, cmd, timeout)
+        if code != 0 or not target.exists():
+            try:
+                (project / "out" / f"segment-{index}.log").write_text(
+                    output or "", encoding="utf-8")
+            except Exception:  # noqa: BLE001
+                pass
+            raise RuntimeError(
+                f"第 {index + 1} 段渲染失败（退出码 {code}）：{(output or '')[-300:]}")
+        rendered_frames += max(1, int((end - begin) * fps))
+
+    video = project / "out" / "video.mp4"
+    parts = sorted(segments_dir.glob("seg*.mp4"))
+    if len(parts) == 1:
+        shutil.copyfile(parts[0], video)
+    else:
+        listing = project / "out" / "segments.txt"
+        listing.write_text(
+            "\n".join(f"file '{item.as_posix()}'" for item in parts) + "\n",
+            encoding="utf-8",
+        )
+        ffmpeg = _which("ffmpeg") or "ffmpeg"
+        completed = subprocess.run(
+            [ffmpeg, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0",
+             "-i", str(listing), "-c", "copy", "-movflags", "+faststart", str(video)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            env=_job_env(project), timeout=300,
+        )
+        if completed.returncode != 0 or not video.exists():
+            raise RuntimeError(f"分段拼接失败：{(completed.stdout or '')[-300:]}{(completed.stderr or '')[-300:]}")
+    logger.info("分段渲染完成：%s（%d 段）", video, len(parts))
+    return str(video)
 
 
 def _render_parallel(job_id: str, project: Path, duration: float, fps: int,

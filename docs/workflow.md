@@ -107,9 +107,21 @@ pending ──开始──▶ running ──完成──▶ awaiting_review
 - 新环节的渲染产物：在 `build_spec` 里合并进 spec，引擎侧按需读取。
 - 审核面板：`WorkflowPanel.vue` 只依赖 `GET /workflow/current` 的公共视图，加字段即可。
 
+## 5.1 长片渲染：分段 clip 代替多进程帧渲染
+
+长片（>240 帧）原来走 `_render_parallel`（4 个 render.mjs 进程同时写 `out/frames`），
+在 Windows 上会卡死：多个 headless Chrome 抢 GPU，20 分钟一帧不出，最后被 1200s 超时打死。
+现在改成 `_render_segmented`：每段最多 180 帧（12fps=15s），逐段用 `render.mjs --clip`
+单进程渲染到 `out/segments/`，最后 ffmpeg concat 成 `out/video.mp4`，配乐再由 `_mux_audio`
+统一混一次。24.8s 成片实测约 4 分钟渲完（含 2 段），视频 h264 1280×720 12fps + AAC 44.1k。
+
 ## 6. 已知限制（下一轮）
 
 - 环节里的角色名还是「男主/女主」这类描述，尚未强制从书架角色里选真名；
 - 环节执行是同步 LLM（10–40s/环），没有并行/排队；
 - 分镜「临时时间区块」在 sync 环节被真实时间轴覆盖，但两者行数不一致时会截断对齐；
+- **上传的 LRC 与需求描述不一致时**：字幕按真实歌词走，需求里点名的字（如「经理」）可能
+  不在 LRC 里，逐句特效锚点会退化成「按行 fx 描述」，而不是命中具体字；
+- 多主角同框目前靠分镜 cast 与逐镜校验保证「画了几个人」，但站位/朝向的美术效果还不稳，
+  3/8 镜头仍会退回保底镜头（`author.used_fallback` 可查）；
 - 工作流中途改任务类型（比如从 MV 改成文档）需要取消重建，不支持热切换。
