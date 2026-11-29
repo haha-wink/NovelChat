@@ -101,37 +101,6 @@
                   </span>
                   <span v-if="message.role === 'dispatch'" class="admin-task">{{ message.content }}</span>
                   <span v-else class="admin-text">{{ message.content }}</span>
-                  <div
-                    v-if="activeReview && message.role === 'done'
-                      && index === visibleGroupMessages.length - 1"
-                    class="admin-review"
-                  >
-                    <div class="admin-review-stage">
-                      待审核：第 {{ activeReview.step + 1 }} 个环节「{{ activeReview.title }}」
-                    </div>
-                    <textarea
-                      v-if="reviewNoteOpen"
-                      v-model="reviewNote"
-                      rows="2"
-                      class="admin-review-note"
-                      :disabled="reviewBusy"
-                      placeholder="驳回原因：想改哪里？例如「车站换雨夜、两个主角要同框」"
-                    ></textarea>
-                    <div class="admin-review-actions">
-                      <button class="primary small" :disabled="reviewBusy" @click="approveReview">
-                        {{ reviewBusy ? '提交中…' : '通过' }}
-                      </button>
-                      <button class="ghost small" :disabled="reviewBusy" @click="reviewNoteOpen = !reviewNoteOpen">
-                        {{ reviewNoteOpen ? '收起' : '驳回 / 修改' }}
-                      </button>
-                      <button
-                        v-if="reviewNoteOpen"
-                        class="ghost small"
-                        :disabled="reviewBusy || !reviewNote.trim()"
-                        @click="rejectReview"
-                      >提交驳回</button>
-                    </div>
-                  </div>
                 </div>
               </div>
             </template>
@@ -562,10 +531,7 @@ const {
   toggleMute,
   parseLocalMentions,
   sendGroupMessage,
-  readGroupStream,
-  workflow,
-  reviewWorkflow,
-  avatarSrc,
+  readGroupStream,  avatarSrc,
   formatCount,
   formatTime,
   groupMentionText,
@@ -573,52 +539,6 @@ const {
   statusText,
   renderMarkdown,
 } = useApp()
-
-//: 工作流待审核环节：群聊里直接出「通过 / 驳回」，不用先找面板
-const reviewBusy = ref(false)
-const reviewNoteOpen = ref(false)
-const reviewNote = ref('')
-
-const activeReview = computed(() => {
-  const flow = workflow.value
-  if (!flow || flow.status !== 'awaiting_review' || !flow.stages?.length) return null
-  const step = flow.current || 0
-  const stage = flow.stages[step]
-  if (!stage || stage.status !== 'awaiting_review') return null
-  return { step, key: stage.key, title: stage.title }
-})
-
-async function approveReview() {
-  if (!activeReview.value || reviewBusy.value) return
-  reviewBusy.value = true
-  reviewNote.value = ''
-  try {
-    const reply = await reviewWorkflow('approve')
-    if (reply) group.messages.push({ kind: 'system', content: reply })
-    await loadTasks()
-    if (runningTasks().length) ensureTaskPolling()
-  } catch (failure) {
-    group.error = failure?.message || '审核没提交上'
-  } finally {
-    reviewBusy.value = false
-    reviewNoteOpen.value = false
-  }
-}
-
-async function rejectReview() {
-  if (!activeReview.value || reviewBusy.value || !reviewNote.value.trim()) return
-  reviewBusy.value = true
-  try {
-    const reply = await reviewWorkflow('reject', reviewNote.value.trim())
-    if (reply) group.messages.push({ kind: 'system', content: reply })
-    reviewNote.value = ''
-    reviewNoteOpen.value = false
-  } catch (failure) {
-    group.error = failure?.message || '驳回没提交上'
-  } finally {
-    reviewBusy.value = false
-  }
-}
 
 //: 宽度只由「拖动」决定。
 //: 曾经试过"悬停自动加宽"，但加宽会把分界线推到鼠标左边 ->
