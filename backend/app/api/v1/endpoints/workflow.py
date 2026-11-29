@@ -27,6 +27,17 @@ async def workflow_current(conversation_id: str = "", full: int = 0) -> dict:
     return {"flow": manager.public(flow, full=bool(full))}
 
 
+@router.get("/workflow/latest")
+async def workflow_latest(conversation_id: str = "", full: int = 0) -> dict:
+    """最近一条工作流（含已完成）：工作流面板据此显示最后一条成片任务与进度。"""
+    from services.workflow import manager
+
+    flow = await anyio.to_thread.run_sync(
+        functools.partial(manager.latest, conversation_id)
+    )
+    return {"flow": manager.public(flow, full=bool(full))}
+
+
 @router.get("/workflow/{flow_id}")
 async def workflow_detail(flow_id: str, full: int = 0) -> dict:
     from services.workflow import manager

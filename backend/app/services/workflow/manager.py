@@ -68,6 +68,11 @@ def active(conversation_id: str) -> Optional[dict]:
     return db.latest_work_flow(conversation_id, active_only=True)
 
 
+def latest(conversation_id: str) -> Optional[dict]:
+    """当前对话最近一条工作流（含已完成）：面板靠它显示成片任务/进度。"""
+    return db.latest_work_flow(conversation_id)
+
+
 def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
     """给前端/管理员的视图（data 体积大，默认只留摘要）。"""
     if not flow:
@@ -405,6 +410,6 @@ def handle_chat_command(conversation_id: str, text: str, *, shelf_id: str = "",
 
 
 __all__ = [
-    "active", "cancel", "get", "handle_chat_command", "looks_like_mv",
+    "active", "cancel", "get", "handle_chat_command", "latest", "looks_like_mv",
     "parse_review_command", "public", "review", "start",
 ]

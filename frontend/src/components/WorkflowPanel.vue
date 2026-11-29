@@ -89,10 +89,29 @@
         这个环节失败了：{{ current.summary }}
       </p>
 
-      <p v-if="current.key === 'assembly' && jobId" class="wf-job">
-        成片任务：<a :href="`/api/animation/${jobId}/video`" target="_blank" rel="noreferrer">{{ jobId }}</a>
-        —— 到右侧任务栏看试片/进度，确认后点下方通过。
-      </p>
+    </div>
+
+    <div v-if="jobId" class="wf-job-line">
+      <span class="wf-job-label">
+        成片任务 <code>{{ jobId }}</code>：{{ jobStageText }}
+        <template v-if="jobPercent !== null">（{{ jobPercent }}%）</template>
+      </span>
+      <button
+        v-if="jobStage === 'awaiting_confirmation'"
+        class="primary small"
+        :disabled="confirming"
+        @click="confirmJob"
+      >{{ confirming ? '提交中…' : '确认出片' }}</button>
+      <a
+        v-else-if="jobStage === 'done'"
+        class="wf-job-link"
+        :href="`/api/animation/${jobId}/video`"
+        target="_blank"
+        rel="noreferrer"
+      >看视频</a>
+      <span v-else-if="jobStage === 'failed'" class="wf-error">
+        {{ jobError || '渲染失败' }}
+      </span>
     </div>
 
     <p v-if="flow.status === 'done'" class="wf-done">
@@ -107,7 +126,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useApp } from '../stores/app.js'
 
-const { group, mode } = useApp()
+const { group, mode, loadTasks, ensureTaskPolling, runningTasks, taskPanel } = useApp()
 
 const flow = ref(null)
 const hidden = ref(false)
@@ -125,15 +144,88 @@ const current = computed(() => {
 const planDraft = ref([])
 const planEdited = ref(false)
 
+function hasJob(candidate) {
+  if (!candidate?.stages?.length) return false
+  const stage = candidate.stages.find((item) => item.key === 'assembly')
+  return Boolean(stage && (stage.data?.job_id || stage.data_preview))
+}
+
 const jobId = computed(() => {
   const stage = flow.value?.stages?.find((item) => item.key === 'assembly')
-  if (!stage?.data_preview) return ''
+  if (!stage) return ''
+  if (stage.data?.job_id) return stage.data.job_id
+  if (!stage.data_preview) return ''
   try {
     return JSON.parse(stage.data_preview).job_id || ''
   } catch (err) {
     return ''
   }
 })
+
+const jobStatus = ref(null)
+const confirming = ref(false)
+let tasksLoadedFor = ''
+
+const jobStage = computed(() => jobStatus.value?.stage || '')
+const jobPercent = computed(() => {
+  const value = jobStatus.value?.progress
+  if (typeof value !== 'number' || value <= 0) return null
+  return Math.min(100, Math.round(value * 100))
+})
+const jobError = computed(() => jobStatus.value?.error || jobStatus.value?.note || '')
+const jobStageText = computed(() => ({
+  queued: '排队中',
+  scaffold: '搭项目/装依赖',
+  storyboard: '写分镜',
+  awaiting_confirmation: '试片已出，等你确认出片',
+  render: '逐帧渲染中',
+  encode: '编码中',
+  done: '成片已完成',
+  failed: '渲染失败'
+}[jobStage.value] || jobStage.value || '准备中'))
+
+async function refreshJob() {
+  if (!jobId.value) {
+    jobStatus.value = null
+    return
+  }
+  try {
+    const response = await fetch(`/api/animation/${jobId.value}`)
+    if (!response.ok) return
+    jobStatus.value = await response.json()
+    // 成片任务第一次出现/状态变化：把任务栏也拉起来，并开始轮询进度
+    if (tasksLoadedFor !== jobId.value
+        && !(taskPanel.jobs || []).some((job) => job.id === jobId.value)) {
+      tasksLoadedFor = jobId.value
+      await loadTasks()
+    }
+    if (runningTasks().length || ['queued', 'scaffold', 'storyboard', 'render', 'encode']
+      .includes(jobStage.value)) ensureTaskPolling()
+  } catch (err) {
+    // 任务状态拉不到不影响审核
+  }
+}
+
+async function confirmJob() {
+  if (!jobId.value || confirming.value) return
+  confirming.value = true
+  error.value = ''
+  try {
+    const response = await fetch(`/api/animation/${jobId.value}/confirm`, { method: 'POST' })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      error.value = data.detail || '确认出片没成功'
+      return
+    }
+    await refreshJob()
+    await loadTasks()
+    ensureTaskPolling()
+  } catch (err) {
+    error.value = `确认出片失败：${err?.message || err}`
+  } finally {
+    confirming.value = false
+  }
+}
 
 const flowStateText = computed(() => ({
   running: '进行中',
@@ -149,14 +241,29 @@ async function load() {
     return
   }
   try {
-    const response = await fetch(
-      `/api/workflow/current?conversation_id=${encodeURIComponent(group.conversationId)}&full=1`
-    )
+    const base = `/api/workflow`
+    const query = `?conversation_id=${encodeURIComponent(group.conversationId)}&full=1`
+    let response = await fetch(`${base}/current${query}`)
     if (!response.ok) return
-    const data = await response.json()
-    flow.value = data.flow || null
-    if (flow.value) hidden.value = false
+    let data = await response.json()
+    let nextFlow = data.flow || null
+    if (!nextFlow) {
+      // 流程已完成、但成片任务可能还在等确认/渲染：拿最近一条，继续显示进度
+      response = await fetch(`${base}/latest${query}`)
+      if (!response.ok) return
+      data = await response.json()
+      nextFlow = data.flow || null
+      if (nextFlow && !hasJob(nextFlow)) nextFlow = null
+    }
+    const previousId = flow.value?.id || ''
+    flow.value = nextFlow
+    if (!nextFlow) {
+      hidden.value = false
+      return
+    }
+    if (nextFlow.id !== previousId) hidden.value = false
     syncPlanDraft()
+    refreshJob()
     error.value = ''
   } catch (err) {
     // 轮询失败静默，下一轮再试

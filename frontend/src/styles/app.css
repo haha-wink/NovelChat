@@ -1910,3 +1910,27 @@ body.resizing-task {
   line-height: 1.5;
 }
 
+.wf-job-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid rgba(58, 92, 160, 0.22);
+  border-radius: 10px;
+  background: #fffdf8;
+  font-size: 12px;
+}
+
+.wf-job-label code {
+  font-size: 11px;
+  padding: 1px 5px;
+  background: rgba(43, 34, 51, 0.06);
+  border-radius: 4px;
+}
+
+.wf-job-link {
+  color: #3c5a9e;
+  font-size: 12px;
+}
