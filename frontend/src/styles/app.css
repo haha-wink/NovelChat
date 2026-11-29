@@ -1909,3 +1909,39 @@ body.resizing-task {
   color: #9a8f86;
   line-height: 1.5;
 }
+
+/* 管理员汇总气泡里的工作流审核（通过 / 驳回） */
+.admin-review {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(47, 143, 91, 0.35);
+}
+
+.admin-review-stage {
+  font-size: 12px;
+  color: #2f6b4a;
+  margin-bottom: 6px;
+}
+
+.admin-review-note {
+  width: 100%;
+  margin-bottom: 6px;
+  padding: 6px 8px;
+  border: 1px solid rgba(43, 34, 51, 0.18);
+  border-radius: 8px;
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.admin-review-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.admin-review-actions .primary.small,
+.admin-review-actions .ghost.small {
+  padding: 3px 12px;
+  font-size: 12px;
+  border-radius: 999px;
+}
