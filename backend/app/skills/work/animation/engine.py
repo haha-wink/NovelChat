@@ -580,7 +580,7 @@ def _run_job(job_id: str) -> None:
             if not template.exists():
                 raise RuntimeError(f"技能包模板不存在：{template}")
             reuse = (project.exists() and (project / "studio.html").is_file()
-                     and bool(job.get("gate_passed")))
+                     and bool(job.get("reuse_project")))
             if reuse:
                 # 用户确认分镜后续跑：项目、node_modules、场景代码都还在，别重搭
                 logger.info("续跑：复用已搭好的项目 %s", project)
@@ -588,6 +588,16 @@ def _run_job(job_id: str) -> None:
                 if project.exists():
                     shutil.rmtree(project, ignore_errors=True)
                 shutil.copytree(template, project)
+
+        # 改一版时先留底上一版画面：新一版烂到全是保底就回滚
+        previous_generated = ""
+        generated_path = project / "src" / "scenes" / "generated.js"
+        if generated_path.is_file():
+            try:
+                previous_generated = generated_path.read_text(
+                    encoding="utf-8", errors="replace")[:200000]
+            except Exception:  # noqa: BLE001
+                previous_generated = ""
 
         # 分镜：剧情 MV 走 storyboard_gen（逐句表 + 角色卡），其它任务写一份简表
         try:
@@ -604,6 +614,7 @@ def _run_job(job_id: str) -> None:
         shelf_id = str(job.get("shelf_id") or "") or cast_module.resolve_shelf(
             str(job.get("conversation_id") or ""))
         is_story = str(job.get("renderer") or "") == "story"
+        board = None
         if is_story:
             # 角色卡：书架里的主角，整片复用同一套 Clawd 配色/道具
             cast_list = cast_module.build_cast(shelf_id, str(job.get("prompt") or ""))
@@ -656,8 +667,22 @@ def _run_job(job_id: str) -> None:
             _apply_style_config(project, style)
 
         # 剧情分镜：人物剪影 / 火车进站离站 / 电视里的鱼 / 字幕划改
+        # 确认出片时复用试片那一版场景代码，保证「审过的画面 == 成片」
+        already_built = bool(
+            job.get("gate_passed") and job.get("reuse_project")
+            and (project / "src" / "scenes" / "generated.js").is_file()
+        )
         story_done = False
-        if str(job.get("renderer") or "") == "story":
+        if str(job.get("renderer") or "") == "story" and already_built:
+            story_done = True
+            karaoke = project / "src" / "karaoke.js"
+            if karaoke.exists():
+                karaoke.write_text(
+                    "// story mode: 字幕由 generated.js 绘制\nconst LY = [];\n"
+                    "window.overlayHook = null;\n", encoding="utf-8")
+            _touch(job_id, STAGE_RENDER, note="复用已确认的画面")
+            logger.info("续跑：复用试片已确认的场景代码")
+        elif str(job.get("renderer") or "") == "story":
             try:
                 from skills.work.animation import story_gen
 
@@ -682,6 +707,58 @@ def _run_job(job_id: str) -> None:
                        note=f"剧情分镜 {info.get('scenes', 0)} 个")
             except Exception:  # noqa: BLE001 - 剧情层失败就退回普通场景
                 logger.exception("剧情分镜生成失败（退回普通场景）")
+
+        # 场景作者（Phase 2）：按 STORYBOARD.md 让 LLM 写每个镜头的水彩场景代码；
+        # 失败/用户给了分镜图时保留 story_gen 的固定分镜（不阻塞出片）
+        if (str(job.get("renderer") or "") == "story" and not already_built
+                and not list(job.get("images") or [])):
+            try:
+                from skills.work.animation import scene_author
+
+                # 场景作者要先装依赖：试渲一帧才能发现运行时错误
+                if caps["renderer"] != "fake":
+                    try:
+                        _ensure_node_modules(job_id, project)
+                    except Exception:  # noqa: BLE001 - 装不上就跳过试渲
+                        logger.warning("场景作者：渲染依赖没装好，跳过试渲检查")
+
+                authored = scene_author.author(
+                    project, board or {}, cast_list,
+                    note=str(job.get("author_note") or ""),
+                )
+                generated = generated_path
+                fallback = int(authored.get("used_fallback") or 0)
+                total_shots = int(authored.get("shots") or 0)
+                too_bland = bool(authored.get("ok")) and fallback > max(1, total_shots // 3)
+                if too_bland and previous_generated:
+                    generated.write_text(previous_generated, encoding="utf-8")
+                    authored["ok"] = False
+                    authored["error"] = (f"这一版有 {fallback}/{total_shots} 个镜头退回保底，"
+                                         "画面反而更差，已保留上一版")
+                    logger.warning("改版退回上一版：%s", authored["error"])
+
+                if authored.get("ok"):
+                    story_done = True
+                    _touch(job_id, STAGE_RENDER, author={
+                        "mode": "llm",
+                        "attempts": authored.get("attempts", 1),
+                        "bytes": authored.get("bytes", 0),
+                        "used_fallback": fallback,
+                        "errors": list(authored.get("errors") or [])[:3],
+                        "note": str(job.get("author_note") or "")[:160],
+                    }, note="水彩场景代码已生成（LLM 按分镜）")
+                    logger.info("场景作者：%s 字节，%s 次尝试，保底 %s 个",
+                                authored.get("bytes"), authored.get("attempts"), fallback)
+                else:
+                    _touch(job_id, STAGE_RENDER, author={
+                        "mode": "kept" if previous_generated else "fixed",
+                        "attempts": authored.get("attempts", 0),
+                        "used_fallback": fallback,
+                        "error": str(authored.get("error") or "")[:300],
+                    }, note="场景作者没通过，保留上一版画面")
+                    logger.warning("场景作者失败（保留上一版）：%s", authored.get("error"))
+            except Exception:  # noqa: BLE001 - 场景作者挂了不能拖垮出片
+                logger.exception("场景作者异常（保留上一版）")
 
         # 逐句场景：不再永远用 demo 的"小人+月亮"
         try:
@@ -975,6 +1052,12 @@ def list_jobs(limit: int = 20, conversation_id: Optional[str] = None,
             continue
         items.append(dict(job))
 
+    # 任务栏也要知道有没有分镜/试片（不然「看分镜/试片」弹层拿不到图）
+    for item in items:
+        folder = Path(str(item.get("dir") or ""))
+        item["has_storyboard"] = bool(item.get("dir")) and (folder / "STORYBOARD.md").is_file()
+        item["has_preview"] = bool(item.get("dir")) and (folder / "preview.jpg").is_file()
+
     items.sort(key=lambda item: item.get("created_at") or "", reverse=True)
     return items[:limit]
 
@@ -994,6 +1077,7 @@ def confirm(job_id: str) -> dict:
             _JOBS[job_id] = live
         live["requires_confirmation"] = False
         live["gate_passed"] = True
+        live["reuse_project"] = True
         live["stage"] = STAGE_SCAFFOLD
         live["note"] = "已确认分镜，开始渲全片"
         _write_status(live)
@@ -1016,6 +1100,57 @@ _STAGE_LABELS = {
     STAGE_DONE: "完成",
     STAGE_FAILED: "失败",
 }
+
+
+#: 同一条修改连续提了几次就判定卡住（换角度/换风格，别原地打转）
+REVISE_REPEAT_LIMIT = 3
+
+
+def revise(job_id: str, note: str = "") -> dict:
+    """等确认阶段改一版：带着修改意见重写场景代码，再渲试片。"""
+    job = job_status(job_id)
+    if not job:
+        return {"ok": False, "error": "任务不存在"}
+    if job.get("stage") != STAGE_AWAITING:
+        return {"ok": False, "error": f"当前状态是 {job.get('stage')}，只能改「待确认」的任务"}
+
+    note = str(note or "").strip()
+    if not note:
+        return {"ok": False, "error": "说一句要改哪里（比如「车站镜头换成雨夜」「主角再小一点」）"}
+    if len(note) > 600:
+        note = note[:600]
+
+    fingerprint = _prompt_fingerprint(note)
+    revisions = [dict(item) for item in (job.get("revisions") or []) if isinstance(item, dict)]
+    same = sum(1 for item in revisions if item.get("hash") == fingerprint)
+    if same >= REVISE_REPEAT_LIMIT - 1:
+        return {
+            "ok": False,
+            "error": (f"这条修改已经提过 {same + 1} 次，画面还是老样子："
+                      "换个角度说（换风格 / 换镜头 / 拆小段），或者直接换成另一条需求。"),
+            "stuck": True,
+        }
+
+    revisions.append({
+        "note": note,
+        "hash": fingerprint,
+        "at": datetime.now().isoformat(timespec="seconds"),
+    })
+    with _LOCK:
+        live = _JOBS.get(job_id)
+        if live is None:
+            live = dict(job)
+            _JOBS[job_id] = live
+        live["author_note"] = note
+        live["revisions"] = revisions
+        live["reuse_project"] = True
+        live["gate_passed"] = False
+        live["stage"] = STAGE_SCAFFOLD
+        live["note"] = "按修改重写场景（重渲试片）"
+        _write_status(live)
+    thread = threading.Thread(target=_run_job, args=(job_id,), daemon=True)
+    thread.start()
+    return {"ok": True, "job": job_status(job_id)}
 
 
 def _tool_capabilities(args: dict) -> dict:

@@ -2904,6 +2904,118 @@ def cast_checks() -> None:
           and "逐句分镜" in (job_dir / "STORYBOARD.md").read_text(encoding="utf-8"))
 
 
+def scene_author_checks() -> None:
+    """场景作者：LLM 按分镜写 JS → 校验 → 落盘；失败用保底镜头。"""
+    import tempfile as _tempfile
+
+    import skills.work.animation.engine as animation_engine
+    import skills.work.animation.scene_author as author_mod
+    import skills.work.animation.storyboard_gen as board_mod
+
+    board = board_mod.build(
+        [(0, 3, "第一句"), (3, 6, "第二句")], prompt="女主 车站", style="ink",
+        cast=[{"name": "林晚", "role": "女主", "gender": "f",
+               "look": {"col": "#DCE3EA", "dk": "#A6B3C2", "lt": "#F5F9FD"},
+               "flower": True, "prop": ""}],
+        use_llm=False,
+    )
+    cast = board["cast"]
+
+    GOOD = """(function(){
+  window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};
+  window.__SCENE_SHOTS["s0"] = function (t, lt, dur) {
+    boilSeed('bg0');
+    paint(rectPts(-200, -200, W + 400, H + 400), { wash: PAL.night, ink: null });
+    const c = castPick('female');
+    if (c) castFigure(c, W * .5, H * .8, H * .028, { view: 'front' });
+  };
+  window.__SCENE_SHOTS["s1"] = function (t, lt, dur) {
+    paint(rectPts(-200, -200, W + 400, H + 400), { wash: PAL.indigo, ink: null });
+  };
+})();"""
+
+    originals = author_mod._llm
+    try:
+        def fake_good(messages, **kwargs):
+            return GOOD
+
+        author_mod._llm = fake_good
+        with _tempfile.TemporaryDirectory() as raw_dir:
+            project = pathlib.Path(raw_dir) / "proj"
+            (project / "src" / "scenes").mkdir(parents=True)
+            (project / "studio.html").write_text(
+                '<script src="src/scenes/demo.js"></script>', encoding="utf-8")
+            result = author_mod.author(project, board, cast)
+            saved = (project / "src" / "scenes" / "generated.js").read_text(encoding="utf-8")
+            studio = (project / "studio.html").read_text(encoding="utf-8")
+            check("场景作者：能生成并通过校验", result.get("ok") is True, str(result)[:120])
+            check("场景作者：文件里有角色卡/字幕/镜头注册",
+                  "const CAST" in saved and "overlayHook" in saved
+                  and 'shots(list)' in saved and "castFigure" in saved)
+            check("场景作者：studio.html 换成 generated.js",
+                  "generated.js" in studio and "demo.js" not in studio)
+
+        def fake_bad(messages, **kwargs):
+            return '(() => { Math.random(); shots([[0, (t) => {}]]); })();'
+
+        author_mod._llm = fake_bad
+        with _tempfile.TemporaryDirectory() as raw_dir:
+            project = pathlib.Path(raw_dir) / "proj2"
+            (project / "src" / "scenes").mkdir(parents=True)
+            result = author_mod.author(project, board, cast)
+            check("场景作者：模型跑偏时用保底镜头（不阻塞出片）",
+                  result.get("ok") is True and result.get("used_fallback") == 2,
+                  str(result)[:160])
+            saved = (project / "src" / "scenes" / "generated.js").read_text(encoding="utf-8")
+            check("场景作者：保底镜头也是水彩 + 角色卡",
+                  "fallback-bg" in saved and "castFigure" in saved)
+
+        check("场景作者：空分镜直接失败",
+              author_mod.author(pathlib.Path("."), {}, []) .get("ok") is False)
+        check("场景作者：会揪出没声明的变量",
+              author_mod._undeclared("function f(){ const a = b + 1; }") == ["b"])
+    finally:
+        author_mod._llm = originals
+
+    # 改一版：空意见 / 非等待态 / 卡住判定
+    job = animation_engine.create_job(
+        "剧情 MV：女主在车站", renderer="story", background=False,
+        lyrics="第一句\n第二句", duration=6,
+    )
+    job_id = job["id"]
+    live = animation_engine._JOBS.get(job_id)
+    if live is not None:
+        live["stage"] = animation_engine.STAGE_DONE
+    check("改版：非等待态拒绝", animation_engine.revise(job_id, "换雨夜").get("ok") is False)
+    if live is not None:
+        live["stage"] = animation_engine.STAGE_AWAITING
+        check("改版：空意见拒绝", animation_engine.revise(job_id, "  ").get("ok") is False)
+        note = "车站换雨夜"
+        fp = animation_engine._prompt_fingerprint(note)
+        live["revisions"] = [{"note": note, "hash": fp}, {"note": note, "hash": fp}]
+        blocked = animation_engine.revise(job_id, note)
+        check("改版：同一条修改第三次判定卡住", blocked.get("stuck") is True, str(blocked)[:120])
+
+    # 确认出片：复用试片那一版场景代码，不重新生成
+    job2 = animation_engine.create_job(
+        "剧情 MV：复用测试", renderer="story", background=False,
+        lyrics="第一句\n第二句", duration=6,
+    )
+    jid2 = job2["id"]
+    project = pathlib.Path(job2["dir"]) / "project"
+    gen = project / "src" / "scenes" / "generated.js"
+    gen.parent.mkdir(parents=True, exist_ok=True)
+    approved = "// approved-preview-version\n"
+    gen.write_text(approved, encoding="utf-8")
+    live2 = animation_engine._JOBS.get(jid2)
+    if live2 is not None:
+        live2.update({"gate_passed": True, "reuse_project": True})
+        animation_engine._run_job(jid2)
+        check("确认出片：复用试片那版场景（不重写）",
+              gen.is_file() and gen.read_text(encoding="utf-8") == approved,
+              gen.read_text(encoding="utf-8")[:60] if gen.is_file() else "missing")
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -7830,6 +7942,7 @@ def main() -> int:
     style_catalog_checks()
     story_mv_checks()
     cast_checks()
+    scene_author_checks()
     task_cleanup_checks()
     asyncio.run(asset_upload_checks())
     asyncio.run(video_route_checks())

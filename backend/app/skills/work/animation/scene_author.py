@@ -1,0 +1,550 @@
+"""场景作者：按 STORYBOARD.md 让 LLM 为每个镜头写 p5 场景代码（Phase 2）。
+
+painted-animation 的效果来自「每个镜头都是一段手写场景代码」：用模板的
+``paint()`` / ``inkLine()`` / ``clawd()`` / ``camBegin()`` 画水彩画面，而不是
+关键词背景。本模块把这一步做成可自动跑的管线：
+
+1. 分镜按 3 句一组切开，每组让 DeepSeek 写 3 个镜头函数
+   （``window.__SCENE_SHOTS["s0"]`` 这种），一次输出不会太长被截断。
+2. 每个片段都校验：``node --check`` 语法、禁用 API（Math.random / text / document /
+   fetch…）、必须铺背景、主角必须走 ``castFigure``。不通过带错误重试一次；
+   仍失败就换一张「保底水彩镜头」，不让整条片卡死。
+3. 拼成 ``src/scenes/generated.js``：角色卡 + 镜头函数 + ``shots([...])`` + 字幕 overlay。
+
+字幕不交给模型画（p5 的 WEBGL 画布上 ``text()`` 在无头 Chrome 不可靠），
+由本模块在文件末尾统一挂 ``window.overlayHook``。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+#: 单次输出上限
+MAX_CHUNK_BYTES = 45000
+
+#: 每次让模型写几个镜头（一句一个镜头）
+ROWS_PER_CALL = 3
+
+#: 禁止出现在生成代码里的东西（会让渲染不确定/能被滥用）
+_FORBIDDEN = (
+    ("Math.random", "不要用 Math.random；随机数用 hash(i) / boilSeed('key')"),
+    ("document.", "不要碰 document / DOM"),
+    ("window.location", "不要碰 window.location"),
+    ("fetch(", "不要发网络请求"),
+    ("require(", "运行环境没有 require"),
+    ("import ", "不要写 ES import（文件直接用 <script> 加载）"),
+    ("localStorage", "不要碰 localStorage"),
+    ("console.", "不要留 console 调试输出"),
+)
+
+#: 匹配 p5 的 text( 调用（字幕走 overlayHook，模型不许画字）
+_TEXT_CALL = re.compile(r"(?<![\w.])text\s*\(")
+
+API_DOC = r"""
+## 运行环境
+- 一个 1920×1080（W×H）的 p5.js WEBGL 画布，坐标原点在左上角。
+- 全局已有：W H T DUR PAL 以及下面这些函数。
+- 镜头函数签名 `(t, lt, dur)`：t = 全片时间，lt = 本镜已过秒数，dur = 本镜长度。
+  必须画满整幅（含背景），并且是 t 的纯函数：同一 t 必须画出同一帧，不能跨帧存状态。
+
+## 颜色 / 常量
+PAL = { paper:'#F3EBDC', ink:'#2B2233', clay:'#D97757', clayDk:'#A84D33', clayLt:'#F2A283',
+        night:'#1F2550', indigo:'#2F3C7A', rose:'#E27A92', ochre:'#E8AA38', sap:'#6E9F58',
+        teal:'#3A9C98', violet:'#7B5CA8', cream:'#FFF5E2', sky:'#8EC3E6' }
+mixCol(a, b, k)   // 两个颜色按 k 混合
+clamp(x, a=0, b=1) / lerp(a,b,x) / ease(x) / easeOut(x) / backOut(x)
+seg(t,a,b)        // t 在 [a,b] 里的进度 0..1
+frac(x) / hash(i) // hash 返回 0..1 的确定随机数（随机就用它）
+jit(a)            // 抖动 ±a（手绘感；必须配合 boilSeed）
+boilSeed('名字')  // 每个独立元素画之前调用，让线稿按 12fps 呼吸而不乱抖
+
+## 画形状
+rectPts(x,y,w,h,j) / ellPts(cx,cy,rx,ry,n=28,j,rot) / rrPts(x,y,w,h,r,j) / starPts(cx,cy,r,inner,n,rot)
+这些返回点集；用 paint(点集, 选项) 画：
+paint(pts, {
+  wash:'#RRGGBB', washOp:255,     // 水彩底色
+  fill:'#RRGGBB', fillOp:170,     // 内部填充
+  bleed:.1, tex:.4, border:.35,   // 颜料扩散 / 纸纹 / 边缘
+  ink:PAL.ink, sw:1,              // 墨线描边（null = 不描边）
+  curv:.5
+})
+inkLine([[x,y],[x,y],...], sw=1, col=PAL.ink, 'ink'|'inkfine', curv=.5)  // 墨线
+glow(x, y, r, '#FFC766', a=1)  // 发光（星星/灯/魔法；唯一不是颜料的笔触）
+flash(k, '#FFFDF6')  // 全屏闪白，k 0..1
+iris(cx, cy, r, PAL.ink)  // 圆形遮罩/开场收尾
+
+## 角色（必须用角色卡，不要自己画人）
+castPick('female'|'male')  // 返回角色卡（主角在第一个）
+castFigure(c, x, y, u, { ...clawd 参数 })  // 在 (x,y) 地面点画角色；u 是身体单位（约 H*0.03~0.05）
+  常用参数：{ view:'front'|'q'|'side', flip:true, walk:相位, aL:0..1, aR:0..1,
+             mouth:'smile', eyes:'happy', blush:.4, emote:'heart', emoteK:1 }
+  动作：jump(t,t0,t1,h) / take(t,t0) / stroll(t,t0,t1,x0,x1,u) 返回可直接展开的参数
+  表情：feel('happy'|'sad'|'surprised', t) / emotions(t, keys)
+  不要给角色换颜色（配色就是角色卡）；不要画第二个主角。
+  尺寸：u 取 H*0.026~H*0.032（角色高度约画面的 1/4~1/3），放在画面下三分之一；
+  不要把角色放大到占满画面；emote（飘心/感叹号）只在分镜明确要时用。
+
+## 镜头 / 转场
+camBegin(cx, cy, zoom, rot) ... camEnd()  // 推拉摇移：在镜头里画，坐标仍用 1920×1080
+brushWipe(p)  // 水彩擦除转场：p 0→.5 盖上、.5→1 擦开
+转场写法：A 镜结尾 lt > dur-0.35 时 brushWipe((lt-(dur-0.35))/0.7)；B 镜开头 lt < 0.35 时 brushWipe(.5+lt/0.7)
+
+## 硬规则
+- 不许画文字（没有 text()）；字幕由外面统一画。
+- 不许 Math.random / document / fetch / import / require / console。
+- 每个独立元素前 boilSeed('稳定名字')；随机数一律 hash(i)。
+- 每个镜头先铺满背景（paint(rectPts(-200,-200,W+400,H+400), {wash:..., ink:null})），再画中景、角色、前景。
+- 每个镜头控制在 ~35 行、~45 次 paint/ink 调用以内（性能）。
+- 所有变量必须先声明（const/let）；不要用没定义过的 p/q/k 之类。
+- 只输出 JS 代码本体，不要 markdown 围栏、不要解释、不要注释。
+"""
+
+SYSTEM = (
+    "你是 painted-animation 项目里的 p5.js 场景工程师，用 p5.brush 画水彩手绘动画。"
+    "你写的每个镜头都是时间的纯函数，必须能在无头 Chrome 里逐帧渲染。"
+)
+
+_CODE_FENCE = re.compile(r"^```[a-zA-Z]*\s*|\s*```$")
+
+
+def _llm(messages: list[dict], *, timeout: int = 180, max_tokens: int = 4200) -> str:
+    """调一次 DeepSeek（同步）；测试里可以 monkeypatch 这个函数。"""
+    from core.config import get_settings
+    from openai import OpenAI
+
+    settings = get_settings()
+    key = str(settings.deepseek_api_key or "").strip()
+    if not key:
+        raise RuntimeError("没有配置 DeepSeek Key，无法生成场景代码")
+    client = OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=timeout)
+    response = client.chat.completions.create(
+        model=settings.deepseek_model,
+        messages=messages,
+        max_tokens=max_tokens,
+        temperature=0.55,
+    )
+    return response.choices[0].message.content or ""
+
+
+def _clean(raw: str) -> str:
+    code = str(raw or "").strip()
+    if code.startswith("```"):
+        code = _CODE_FENCE.sub("", code).strip()
+    start = code.find("(function")
+    if start > 0:
+        code = code[start:]
+    return code.strip()
+
+
+def _row_payload(index: int, row: dict) -> dict:
+    return {
+        "key": f"s{index}",
+        "t0": round(float(row.get("t0") or 0), 2),
+        "t1": round(float(row.get("t1") or 0), 2),
+        "lyric": str(row.get("lyric") or ""),
+        "beat": str(row.get("beat") or ""),
+        "place": str(row.get("place") or ""),
+        "event": str(row.get("event") or ""),
+        "action": str(row.get("action") or ""),
+        "camera": str(row.get("camera") or ""),
+    }
+
+
+def _cast_payload(cast: list[dict]) -> list[dict]:
+    return [
+        {
+            "name": item.get("name"),
+            "role": item.get("role"),
+            "gender": item.get("gender") or "",
+            "colors": item.get("look") or {},
+            "flower": bool(item.get("flower")),
+            "prop": item.get("prop") or "",
+        }
+        for item in cast or []
+    ]
+
+
+def _batch_prompt(
+    board: dict, cast: list[dict], rows: list[tuple[int, dict]], note: str,
+) -> list[dict]:
+    lead = (cast[0].get("name") if cast else "") or "主角"
+    total = float(board.get("duration") or rows[-1][1].get("t1") or 12)
+    payload = [_row_payload(index, row) for index, row in rows]
+    keys = [item["key"] for item in payload]
+    lines = "\n".join(
+        f'  window.__SCENE_SHOTS["{item["key"]}"] = function (t, lt, dur) {{ ... }};'
+        for item in payload
+    )
+    user = (
+        f"{API_DOC}\n\n## 这支 MV\n"
+        f"- 片长：{total:.2f}s；主角：{lead}（castPick + castFigure）\n"
+        f"- 角色卡：{json.dumps(_cast_payload(cast), ensure_ascii=False)}\n"
+        f"- 这几句的分镜（一句一个镜头，时间就是绝对秒数）："
+        f"{json.dumps(payload, ensure_ascii=False)}\n\n"
+        f"## 这次要写的镜头（{len(payload)} 个，key 固定）\n"
+        "只输出下面这种结构，每个 key 一个镜头函数：\n"
+        "(function(){\n"
+        "  // 可以在这里放这一组镜头共用的小辅助函数\n"
+        "  window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};\n"
+        f"{lines}\n"
+        "})();\n"
+        "要求：每个镜头先铺满背景，再画中景/角色/前景；按 place/event/action/camera 画成水彩；"
+        "有人物出镜就 castFigure（u=H*0.028 左右，角色别占满画面）；镜头之间可以在开头/结尾加 brushWipe 转场；"
+        "不要写字幕；不要在画面里贴 emoji 或飘心，除非分镜写了。"
+    )
+    if note:
+        user += f"\n这一版要满足的修改：{note[:500]}\n"
+    user += "\n只输出上面的代码本体。"
+    return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
+
+
+def _validate_chunk(code: str, cast: list[dict], keys: list[str]) -> list[str]:
+    problems: list[str] = []
+    if len(code.encode("utf-8")) > MAX_CHUNK_BYTES:
+        problems.append("输出太长（>45KB）")
+    for token, hint in _FORBIDDEN:
+        if token in code:
+            problems.append(hint)
+    if _TEXT_CALL.search(code):
+        problems.append("不要在场景里画文字（text() 在无头 Chrome 不可靠）")
+    for key in keys:
+        if not re.search(r'__SCENE_SHOTS\s*\[\s*["\']' + re.escape(key) + r'["\']\s*\]', code):
+            problems.append(f"缺少镜头 {key}（要按格式注册 window.__SCENE_SHOTS[\"{key}\"]）")
+    if not re.search(r"rectPts\(-?\d", code):
+        problems.append("镜头要先铺满背景（用 paint(rectPts(...))）")
+    unknown = _undeclared(code)
+    if unknown:
+        problems.append("用了没声明过的变量：" + "、".join(unknown) + "（先 const/let 声明）")
+
+    node = shutil.which("node")
+    if node:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "chunk.js"
+            path.write_text(code, encoding="utf-8")
+            completed = subprocess.run(
+                [node, "--check", str(path)],
+                capture_output=True, text=True, timeout=60,
+            )
+            if completed.returncode != 0:
+                tail = (completed.stderr or completed.stdout or "").strip()[-400:]
+                problems.append(f"JS 语法错误：{tail}")
+    return problems
+
+
+#: 允许直接用的全局名（模板/浏览器/p5 提供）
+_GLOBALS = set("""
+W H T DUR PAL STYLE PIXEL CAM
+clamp lerp ease easeOut backOut seg frac hash jit boilSeed random randomSeed
+rectPts ellPts rrPts starPts paint paintAt inkLine glow flash iris camBegin camEnd toScreen
+brushWipe shots drawWorld letter sfx through ribbon centred mixCol
+castPick castFigure clawd jump take stroll feel emotions turn spinView
+Math PI TWO_PI abs sin cos tan asin acos atan atan2 sqrt pow exp log min max floor ceil round sign
+Object Array JSON Number String Boolean Date Error Set Map isNaN isFinite parseInt parseFloat
+Infinity NaN true false null undefined this window document console
+const let var function return if else for while do break continue new typeof in of
+function prototype
+push pop translate rotate scale fill noFill stroke noStroke strokeWeight
+rect ellipse line triangle bezier background color red green blue alpha frameCount
+width height deltaTime millis map dist sin cos atan2
+window
+""".split())
+
+_IDENT = re.compile(r"[A-Za-z_$][A-Za-z0-9_$]*")
+_DECL = re.compile(r"(?:const|let|var|function)\s+([A-Za-z_$][A-Za-z0-9_$]*)")
+_PARAMS = re.compile(r"function\s*[A-Za-z_$]*\s*\(([^)]*)\)")
+_ARROW = re.compile(r"\(([^)]*)\)\s*=>")
+
+
+def _declared(code: str) -> set[str]:
+    names: set[str] = set()
+    names.update(_DECL.findall(code))
+    # 解构：const [a, b] = ... / const {a, b} = ...
+    for match in re.finditer(r"(?:const|let|var)\s*[\[\{]([^\]\}]*)[\]\}]", code):
+        for part in match.group(1).split(","):
+            name = part.split(":")[-1].split("=")[0].strip()
+            if _IDENT.fullmatch(name or ""):
+                names.add(name)
+    for group in _PARAMS.findall(code) + _ARROW.findall(code):
+        names.update(part.strip().split("=")[0].strip() for part in group.split(",") if part.strip())
+    # for (let i = 0; ...) / for (const x of y)
+    for match in re.finditer(r"for\s*\(\s*(?:const|let|var)\s+([^;)]+)", code):
+        for part in match.group(1).split(","):
+            name = part.split("=")[0].strip()
+            if _IDENT.fullmatch(name or ""):
+                names.add(name)
+    # catch (e)
+    for match in re.finditer(r"catch\s*\(\s*([A-Za-z_$][A-Za-z0-9_$]*)", code):
+        names.add(match.group(1))
+    # 单参数箭头：x => x * 2
+    for match in re.finditer(r"(?<![\w$.])([A-Za-z_$][A-Za-z0-9_$]*)\s*=>", code):
+        names.add(match.group(1))
+    return names
+
+
+def _undeclared(code: str) -> list[str]:
+    """粗略找“用了但没声明、也不在白名单”的变量名（模型常犯）。"""
+    declared = _declared(code)
+    body = re.sub(r"//[^\n]*", "", code)
+    body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+    body = re.sub(r"'(?:\\.|[^'\\])*'", "''", body)
+    body = re.sub(r'"(?:\\.|[^"\\])*"', '""', body)
+    suspects: list[str] = []
+    for match in re.finditer(r"(?<![.\w$])([A-Za-z_$][A-Za-z0-9_$]*)", body):
+        name = match.group(1)
+        if name in declared or name in _GLOBALS:
+            continue
+        # 属性名 / 对象键：x: 形式
+        rest = body[match.end():match.end() + 2]
+        if rest.startswith(":"):
+            continue
+        if name not in suspects:
+            suspects.append(name)
+    return suspects[:6]
+
+
+def _runtime_check(project: Path, t0: float) -> tuple[bool, str]:
+    """真渲一帧看有没有 ReferenceError/TypeError（node --check 查不出这类）。"""
+    project = Path(project).resolve()
+    node = shutil.which("node")
+    if not node or not (project / "node_modules").exists():
+        return True, ""
+    try:
+        from . import engine as animation_engine
+
+        chrome = animation_engine._find_chrome()
+        env = animation_engine._job_env(Path(project))
+    except Exception:  # noqa: BLE001 - 拿不到引擎环境就跳过（不影响出片）
+        return True, ""
+    cmd = [node, "render.mjs", f"--sheet={max(0.0, float(t0)):.2f}",
+           "--cols=1", "--w=320", "--out=out/check/_author_check.jpg"]
+    if chrome:
+        cmd.append(f"--chrome={chrome}")
+    try:
+        completed = subprocess.run(
+            cmd, cwd=str(project), capture_output=True, text=True,
+            timeout=240, env=env, encoding="utf-8", errors="replace",
+        )
+    except Exception as exc:  # noqa: BLE001
+        return False, f"试渲失败：{exc}"
+    blob = (completed.stdout or "") + "\n" + (completed.stderr or "")
+    bad = ("page error" in blob.lower() or "ReferenceError" in blob
+           or "TypeError" in blob or "SyntaxError" in blob)
+    if completed.returncode != 0 or bad:
+        return False, blob.strip()[-400:]
+    return True, ""
+
+
+_FALLBACK_JS = """(function(){
+  window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};
+  window.__SCENE_SHOTS["__KEY__"] = function (t, lt, dur) {
+    boilSeed('fallback-bg');
+    paint(rectPts(-200, -200, W + 400, H + 400), { wash: mixCol(PAL.night, PAL.indigo, .28), ink: null });
+    paint(ellPts(W * .5, H * 1.02, W * .85, H * .5, 32, 12), { fill: PAL.indigo, fillOp: 120, bleed: .25, tex: .6, ink: null });
+    paint(ellPts(W * .22, H * .24, 90, 90, 24, 2), { wash: PAL.cream, fill: PAL.ochre, fillOp: 40, ink: PAL.ink, sw: .8 });
+    for (let i = 0; i < 26; i++) {
+      boilSeed('fb-star' + i);
+      paint(starPts(hash(i) * W, hash(i + 40) * H * .55, 2 + 4 * hash(i + 90), .35, 4), { wash: PAL.cream, ink: null });
+    }
+    const c = castPick('female');
+    if (c) castFigure(c, W * .5, H * .84, H * .042, { view: 'front', aR: .3, mouth: 'smile', eyes: 'closed' });
+  };
+})();"""
+
+
+_SUBTITLE_JS = r"""
+// ---------- 字幕：统一画在 composite 的 overlayHook（清晰层） ----------
+(function () {
+  const FONT = 'Microsoft YaHei, SimHei, PingFang SC, Noto Sans SC, sans-serif';
+  window.overlayHook = function (ctx, t) {
+    let line = null;
+    for (const item of LINES) if (t >= item[0] && t < item[1]) line = item;
+    if (!line || !line[2]) return;
+    const text = String(line[2]);
+    const size = Math.round(H * 0.042);
+    ctx.save();
+    ctx.fillStyle = 'rgba(8, 12, 17, 0.86)';
+    ctx.fillRect(0, H * 0.875, W, H * 0.085);
+    ctx.font = 'bold ' + size + 'px "Kaiti SC", "KaiTi", "STKaiti", ' + FONT;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#f2e7d3';
+    if (CAPTION_SWAP && text.indexOf('经理') >= 0) {
+      drawSwap(ctx, text, size, t, line);
+    } else {
+      ctx.fillText(text, W / 2, H * 0.917);
+    }
+    ctx.restore();
+  };
+})();
+"""
+
+_SUBTITLE_SWAP_JS = r"""
+// 「经理」划掉改成「锦鲤」：只在唱到这句时启用
+function drawSwap(ctx, text, size, t, line) {
+  const cy = H * 0.917;
+  const from = '经理', to = '锦鲤';
+  const k = clamp((t - line[0]) / Math.max(0.6, (line[1] - line[0]) * 0.6));
+  ctx.fillText(text.replace(from, '        '), W / 2, cy);
+  const x = W / 2 - size * 0.5 * from.length;
+  ctx.fillText(from, x, cy);
+  ctx.strokeStyle = '#cf6a60';
+  ctx.lineWidth = Math.max(3, size * 0.10);
+  ctx.beginPath();
+  ctx.moveTo(x - size * 0.05 * from.length * 0.5, cy);
+  ctx.lineTo(x - size * 0.05 * from.length * 0.5 + size * from.length * Math.min(1, k * 2), cy);
+  ctx.stroke();
+  if (k > 0.45) {
+    ctx.globalAlpha = Math.min(1, (k - 0.45) * 2);
+    ctx.fillStyle = '#e8b0a6';
+    ctx.fillText(to, W / 2 + size * 0.55, cy);
+    ctx.globalAlpha = 1;
+  }
+}
+"""
+
+
+_STUDIO_DEMO = re.compile(r'<script\s+src="src/scenes/demo\.js"\s*>\s*</script>')
+_STUDIO_GEN = '<script src="src/scenes/generated.js"></script>'
+
+
+def _swap_studio(project: Path) -> bool:
+    studio = Path(project) / "studio.html"
+    if not studio.exists():
+        return False
+    html = studio.read_text(encoding="utf-8", errors="ignore")
+    if _STUDIO_DEMO.search(html):
+        studio.write_text(_STUDIO_DEMO.sub(_STUDIO_GEN, html), encoding="utf-8")
+        return True
+    if "src/scenes/generated.js" not in html:
+        studio.write_text(html.replace("</body>", _STUDIO_GEN + "\n</body>"), encoding="utf-8")
+        return True
+    return False
+
+
+def author(
+    project: Path,
+    board: dict,
+    cast: list[dict] | None = None,
+    *,
+    note: str = "",
+    max_attempts: int = 2,
+) -> dict:
+    """让 LLM 按分镜逐镜写场景；个别镜头失败用保底镜头，整体失败返回 ok=False。"""
+    project = Path(project).resolve()
+    cast = list(cast or [])
+    rows = list(board.get("rows") or [])
+    if not rows:
+        return {"ok": False, "error": "分镜是空的，没法写场景", "attempts": 0}
+
+    indexed = [(index, row) for index, row in enumerate(rows)]
+    batches = [indexed[i:i + ROWS_PER_CALL] for i in range(0, len(indexed), ROWS_PER_CALL)]
+
+    code_chunks: list[str] = []
+    llm_calls = 0
+    used_fallback = 0
+    errors: list[str] = []
+    for batch in batches:
+        keys = [f"s{index}" for index, _row in batch]
+        messages = _batch_prompt(board, cast, batch, note)
+        code = ""
+        problems: list[str] = []
+        for _attempt in range(max_attempts):
+            llm_calls += 1
+            try:
+                raw = _llm(messages)
+            except Exception as exc:  # noqa: BLE001 - 模型挂了：用保底镜头继续
+                problems = [f"模型调用失败：{exc}"]
+                break
+            code = _clean(raw)
+            problems = _validate_chunk(code, cast, keys)
+            if not problems:
+                break
+            messages = messages + [
+                {"role": "assistant", "content": code[:14000]},
+                {"role": "user", "content":
+                 "这版没通过校验，修好后只输出完整代码：\n- " + "\n- ".join(problems)},
+            ]
+        if problems:
+            used_fallback += len(batch)
+            errors.append(f"{keys[0]}…: {'；'.join(problems)[:200]}")
+            code_chunks.extend(
+                _FALLBACK_JS.replace("__KEY__", key) for key in keys
+            )
+        else:
+            code_chunks.append(code)
+
+    lines = [[round(float(row.get("t0") or 0), 2), round(float(row.get("t1") or 0), 2),
+              str(row.get("lyric") or "")] for row in rows]
+    shots_call = (
+        "(() => {\n"
+        "  const S = window.__SCENE_SHOTS || {};\n"
+        "  const list = [\n"
+        + ",\n".join(f'    [{line[0]}, "s{index}"]' for index, line in enumerate(lines))
+        + "\n  ].filter(([t, k]) => S[k]).map(([t, k]) => [t, S[k]]);\n"
+        "  shots(list);\n"
+        "})();\n"
+    )
+    swap = bool(board.get("swap_caption")) or any(
+        "经理" in str(row.get("lyric") or "") for row in rows
+    )
+    from . import cast as cast_module
+
+    if cast and "castFigure" not in "\n".join(code_chunks):
+        return {"ok": False, "error": "整片没有用 castFigure 画主角（角色卡被忽略了）",
+                "attempts": llm_calls, "used_fallback": used_fallback, "shots": len(rows)}
+
+    payload = (
+        "// scene_author.py 生成：LLM 按分镜写的水彩场景（不要手改）\n"
+        f"const CAST = {cast_module.cast_js(cast)};\n"
+        f"{cast_module.CAST_JS}\n"
+        f"const LINES = {json.dumps(lines, ensure_ascii=False)};\n"
+        f"const CAPTION_SWAP = {json.dumps(swap)};\n\n"
+        + "\n".join(code_chunks)
+        + "\n\n" + shots_call + "\n" + _SUBTITLE_JS
+        + (_SUBTITLE_SWAP_JS if swap else "")
+        + "\n"
+    )
+
+    node = shutil.which("node")
+    if node:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "all.js"
+            path.write_text(payload, encoding="utf-8")
+            completed = subprocess.run(
+                [node, "--check", str(path)], capture_output=True, text=True, timeout=60,
+            )
+            if completed.returncode != 0:
+                tail = (completed.stderr or completed.stdout or "").strip()[-400:]
+                return {"ok": False, "error": f"拼装后语法错误：{tail}",
+                        "attempts": llm_calls, "used_fallback": used_fallback}
+
+    target = project / "src" / "scenes" / "generated.js"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(payload, encoding="utf-8")
+    _swap_studio(project)
+
+    # 语法过了还可能运行时炸（NaN 点、调用错参数）；有 node_modules 就试渲 3 帧
+    checks = [rows[0], rows[len(rows) // 2], rows[-1]]
+    for row in checks:
+        ok, detail = _runtime_check(project, float(row.get("t0") or 0) + 0.2)
+        if not ok:
+            return {"ok": False, "error": f"试渲失败：{detail}",
+                    "attempts": llm_calls, "used_fallback": used_fallback}
+    return {
+        "ok": True,
+        "file": str(target),
+        "bytes": len(payload.encode("utf-8")),
+        "attempts": llm_calls,
+        "shots": len(rows),
+        "used_fallback": used_fallback,
+        "errors": errors[:5],
+        "error": "",
+    }
+
+
+__all__ = ["API_DOC", "ROWS_PER_CALL", "author"]

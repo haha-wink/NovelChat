@@ -138,3 +138,23 @@ NovelChat 之前把这段压成了「关键词 → 固定构图」，所以剧�
 
 顺带修了模板 `core.js` 的 `renderSheet`：本地加了 `?pd=` 分辨率缩放后，接触片只画左上角
 1/PD 一块（取样区域没跟着缩），现在按 `PD` 换算源矩形。
+
+## 10. Phase 2：LLM 按分镜写场景代码（2026-11-29）
+
+Phase 1 解决了「谁是主角、分镜长什么样」，但画面还是车站/车窗/电视/星空四类固定事件。
+Phase 2 补上上游真正的关键：**每个镜头都是按分镜现写的一段 p5 水彩场景代码**。
+
+- `skills/work/animation/scene_author.py`：分镜按 3 句一批交给 DeepSeek，每句产出一个
+  `window.__SCENE_SHOTS["sN"]` 镜头函数——用 `paint()` / `inkLine()` / `glow()` /
+  `camBegin()` 手绘水彩，角色一律走 `castFigure`。
+- 校验三道：
+  1. 静态：`node --check`、禁用 `Math.random`/`text()`/`document`/`fetch`、未声明变量检查、
+     必须有背景 wash 和 castFigure；
+  2. 拼装后再 `node --check` 一次（防片段撞名）；
+  3. 有 `node_modules` 时试渲 3 帧，抓参考/类型错误。
+  某个镜头连续两次不过就换「保底水彩镜头」；拼装后仍不过则整体退回固定分镜（不阻塞出片）。
+- 任务状态里记 `author: {mode: llm|fixed, attempts, used_fallback, errors}`。
+- **改一版**：`POST /api/animation/{id}/revise {note}` 带着意见重写场景并重渲试片；
+  同一条意见提第 3 次会判定卡住并拒绝（避免原地打转）。前端在「看分镜/试片」弹层里直接输入。
+- 已知边界：模型不画文字（字幕仍由 `overlayHook` 统一画）；角色尺寸靠提示词约束
+  （u≈H*0.028）；长片（>40 句）耗时线性增加，需要排队。

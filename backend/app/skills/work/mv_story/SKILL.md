@@ -42,3 +42,5 @@ steps:
 
 起任务用 story_mv_start；查进度用 animation_status；改需求重渲用 animation_rerender。
 分镜和试片在任务目录（`STORYBOARD.md` / `preview.jpg`），任务栏里能直接看、直接确认。
+不满意时在「看分镜/试片」弹层里写一句要改哪里（如「车站换雨夜、主角小一点」），
+会重写场景并重渲试片；同一条意见提第 3 次会被判定卡住，需要换说法或换风格。

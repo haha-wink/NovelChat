@@ -388,6 +388,18 @@ async def animation_confirm(job_id: str) -> dict:
     return await anyio.to_thread.run_sync(animation_engine.confirm, job_id)
 
 
+@router.post("/animation/{job_id}/revise")
+async def animation_revise(job_id: str, payload: dict) -> dict:
+    """待确认阶段：带着修改意见重写场景，再渲一版试片。"""
+    import skills.work.animation.engine as animation_engine
+
+    return await anyio.to_thread.run_sync(
+        functools.partial(
+            animation_engine.revise, job_id, str(payload.get("note") or ""),
+        )
+    )
+
+
 def tools_describe() -> dict:
     """工具层清单（协议层 + 框架层）。"""
     from agent.tools import langgraph_tools

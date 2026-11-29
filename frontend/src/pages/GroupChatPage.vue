@@ -340,6 +340,9 @@
             <div>
               <strong>分镜与试片</strong>
               <span class="review-title">{{ review.job?.prompt || '' }}</span>
+              <span v-if="review.job?.revisions?.length" class="review-count">
+                已改 {{ review.job.revisions.length }} 版
+              </span>
             </div>
             <div class="review-tools">
               <a
@@ -364,8 +367,21 @@
             <pre class="review-text">{{ review.text || '正在读分镜…' }}</pre>
           </div>
           <footer class="review-foot">
-            <span class="review-tip">不满意就直接在群里说改哪一句，不用在这里改。</span>
-            <button class="review-cancel" @click="closeReview">再改改</button>
+            <div class="review-revise">
+              <textarea
+                v-model="review.note"
+                class="review-note"
+                rows="1"
+                :disabled="review.busy"
+                placeholder="要改哪里？比如「车站换成雨夜、主角再小一点」——会重写场景并重渲试片"
+              ></textarea>
+              <button
+                class="review-apply"
+                :disabled="review.busy || !review.note.trim()"
+                @click="reviseReview"
+              >{{ review.busy ? '重写中…' : '让管理员改这版' }}</button>
+            </div>
+            <button class="review-cancel" @click="closeReview">关闭</button>
             <button
               class="primary"
               :disabled="!review.job || taskPanel.busy === review.job.id"
@@ -583,10 +599,10 @@ const taskBuckets = computed(() => {
 })
 
 //: 分镜/试片预览弹层：剧情 MV 渲全片前先让人看画面
-const review = ref({ open: false, job: null, text: '', stamp: Date.now() })
+const review = ref({ open: false, job: null, text: '', stamp: Date.now(), note: '', busy: false })
 
 async function openReview(job) {
-  review.value = { open: true, job, text: '', stamp: Date.now() }
+  review.value = { open: true, job, text: '', stamp: Date.now(), note: '', busy: false }
   try {
     const response = await fetch(`/api/animation/${job.id}/storyboard`)
     review.value.text = response.ok ? await response.text() : '分镜还没生成好，稍后再看。'
@@ -596,7 +612,62 @@ async function openReview(job) {
 }
 
 function closeReview() {
-  review.value = { open: false, job: null, text: '', stamp: Date.now() }
+  review.value = { open: false, job: null, text: '', stamp: Date.now(), note: '', busy: false }
+}
+
+//: 改一版：把修改意见交给场景作者重写，等任务回到「待确认」再刷新试片
+async function reviseReview() {
+  const job = review.value.job
+  const note = (review.value.note || '').trim()
+  if (!job || !note || review.value.busy) return
+  review.value.busy = true
+  review.value.text = '正在按修改重写场景、重渲试片…'
+  try {
+    const response = await fetch(`/api/animation/${job.id}/revise`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ note }),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      review.value.text = data.error || '修改没提交上'
+      return
+    }
+    await waitForRevision(job.id)
+  } catch (error) {
+    review.value.text = `修改失败：${error?.message || error}`
+  } finally {
+    review.value.busy = false
+  }
+}
+
+async function waitForRevision(jobId) {
+  for (let i = 0; i < 80; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 3000))
+    try {
+      const status = await (await fetch(`/api/animation/${jobId}`)).json()
+      if (status.stage === 'awaiting_confirmation') {
+        const story = await (await fetch(`/api/animation/${jobId}/storyboard`)).text()
+        review.value = {
+          open: true,
+          job: { ...review.value.job, ...status },
+          text: story,
+          stamp: Date.now(),
+          note: '',
+          busy: false,
+        }
+        await loadTasks()
+        return
+      }
+      if (status.stage === 'failed') {
+        review.value.text = `改这一版失败了：${status.error || '未知原因'}`
+        return
+      }
+    } catch (error) {
+      // 网络抖动就再等一轮
+    }
+  }
+  review.value.text = '改版还在跑（超过 4 分钟），稍后到任务栏点「看分镜/试片」再看。'
 }
 
 async function confirmJob(jobId) {
