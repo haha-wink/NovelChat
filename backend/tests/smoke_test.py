@@ -3208,6 +3208,94 @@ def workflow_checks() -> None:
           "castByName" in cast_mod.CAST_JS and "castByKey" in cast_mod.CAST_JS)
 
 
+def design_fx_checks() -> None:
+    """角色设计 + 逐句特效两个新技能，以及素材进工作流。"""
+    import skills.work.animation.engine as animation_engine
+    import skills.work.character_design.engine as design_mod
+    import skills.work.fx_scene.engine as fx_mod
+    from services.workflow import executor as wf_executor
+    from services.workflow import manager as wf_manager
+
+    # 角色设计：真名 + 母题只给主角色
+    members = [{"name": "林晚", "character_id": "c1"},
+               {"name": "沈砚", "character_id": "c2"},
+               {"name": "周野", "character_id": "c3"}]
+    design = design_mod.design_roster("女主在车站，发间有朵小花，男主背刀", members)
+    check("角色设计：从群成员里选真名", bool(design) and design[0]["name"] in ("林晚", "沈砚", "周野"),
+          str(design)[:120])
+    check("角色设计：母题（发间小花）只给主角色",
+          design[0]["props"] == ["flower"] and not any("flower" in item["props"] for item in design[1:]),
+          str([(item["name"], item["props"]) for item in design]))
+    check("角色设计：给出可渲染配色",
+          bool(design) and design[0]["look"]["col"].startswith("#"), str(design[:1])[:80])
+
+    # 特效识别与挂载
+    effects = {item["kind"] for item in fx_mod.detect_effects(
+        "唱到经理时电视里变锦鲤，锦鲤跃出化作星星，闪白转场，结尾首尾呼应")}
+    check("特效：识别谐音梗/化星/闪白/呼应",
+          {"tv_swap", "koi_leap", "star", "flash", "echo"} <= effects, str(effects))
+    timeline = [
+        {"t0": 0, "t1": 3, "lyric": "还记得多年前跟你手牵手"},
+        {"t0": 3, "t1": 6, "lyric": "听说现在的你成了大经理"},
+        {"t0": 6, "t1": 9, "lyric": "前途好比闪亮的星星"},
+    ]
+    attached = fx_mod.attach_to_timeline(timeline, "经理 锦鲤 星星 闪白")
+    check("特效：tv_swap 挂在含「经理」的那句第 4 拍",
+          any(item.get("kind") == "tv_swap" and item.get("beat") == 4
+              for item in (attached[1].get("fx") or [])), str(attached[1].get("fx")))
+    check("特效：星星句挂 star",
+          any(item.get("kind") == "star" for item in (attached[2].get("fx") or [])),
+          str(attached[2].get("fx")))
+
+    # 环节增强：sync 自动合并特效
+    merged = wf_executor._merge_sync({"task": "经理 锦鲤 星星 闪白"}, {"timeline": timeline})
+    check("工作流：串联环节自动合并逐句特效",
+          any(item.get("kind") == "tv_swap" for item in merged["timeline"][1]["fx"]),
+          str(merged["timeline"][1])[:120])
+
+    # 素材进工作流 + 汇总时交给渲染器
+    captured: dict = {}
+    original_create = animation_engine.create_job
+    animation_engine.create_job = lambda *a, **k: (captured.update(k) or {"id": "anim_assets_test"})
+    original_run = wf_executor.run_stage
+    flow_id = ""
+    try:
+        wf_executor.run_stage = lambda flow, stage_key, note="": {
+            "summary": f"{stage_key}", "data": {}, "degraded": False}
+        original_advance = wf_manager._advance_async
+        wf_manager._advance_async = lambda flow_id, stage_key, note="": None
+        flow = wf_manager.start(
+            conversation_id="conv_asset_test", shelf_id="", user_id="u",
+            text="做一支车站 MV", assets=[{"kind": "lyrics", "path": "L.lrc", "name": "L.lrc"},
+                                          {"kind": "audio", "path": "A.mp3", "name": "A.mp3"}],
+        )
+        flow_id = flow["id"]
+        check("工作流：上传素材随流程保存",
+              [item["kind"] for item in flow["assets"]] == ["lyrics", "audio"],
+              str(flow.get("assets")))
+        # 直接把各环节标成已通过，再跑汇总
+        flow = wf_manager.get(flow_id)
+        for stage in flow["stages"]:
+            stage["status"] = "approved"
+        flow["stages"][1]["data"] = {"style": "watercolor", "cast": [{"name": "林晚", "look": {}}]}
+        flow["stages"][2]["data"] = {"rows": [{"t0": 0, "t1": 3, "lyric": "第一句",
+                                               "set": "车站", "cast": ["林晚"]}]}
+        flow["stages"][3]["data"] = {"bpm": 154, "duration": 3.0,
+                                     "timeline": [{"t0": 0, "t1": 3, "lyric": "第一句", "beats": 8, "fx": []}]}
+        dbmod.update_work_flow(flow_id, stages=flow["stages"])
+        result = wf_executor._assemble(flow)
+        check("工作流：汇总环节把歌词/配乐交给渲染器",
+              captured.get("lyrics_file") == "L.lrc" and captured.get("audio") == "A.mp3",
+              str({k: captured.get(k) for k in ("lyrics_file", "audio")}))
+        check("工作流：汇总产出渲染任务", result.get("data", {}).get("job_id") == "anim_assets_test",
+              str(result)[:120])
+    finally:
+        animation_engine.create_job = original_create
+        wf_executor.run_stage = original_run
+        if flow_id:
+            dbmod.delete_work_flow(flow_id)
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -8135,6 +8223,7 @@ def main() -> int:
     story_mv_checks()
     cast_checks()
     workflow_checks()
+    design_fx_checks()
     scene_author_checks()
     task_cleanup_checks()
     asyncio.run(asset_upload_checks())

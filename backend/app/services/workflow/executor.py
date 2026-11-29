@@ -205,6 +205,16 @@ def _task_context(flow: dict, stage_key: str, note: str) -> str:
     prior = _prior(flow, index)
     drafts = _role_drafts(flow, stage_key) if stage_key in _ROLE_STAGES else []
     parts = [f"用户需求：\n{str(flow.get('task') or '')[:2500]}"]
+    assets = [item for item in (flow.get("assets") or []) if isinstance(item, dict)]
+    if assets:
+        kinds = []
+        for item in assets:
+            kind = str(item.get("kind") or "")
+            name = str(item.get("name") or item.get("path") or "")
+            if kind and name:
+                kinds.append(f"{kind}：{name}")
+        if kinds:
+            parts.append("已上传素材（时间轴以 LRC/音频为准，不要再说没拿到）：" + "；".join(kinds))
     roster = [str(m.get("name") or "") for m in _members(flow) if str(m.get("name") or "").strip()]
     if roster:
         parts.append(
@@ -302,8 +312,64 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
     degraded = not bool(payload)
     if degraded:
         payload = _fallback(flow, stage_key)
+    if stage_key == "design":
+        payload = _merge_design(flow, payload)
+    elif stage_key == "sync":
+        payload = _merge_sync(flow, payload)
     summary = _summarize(stage_key, payload)
     return {"summary": summary, "data": payload, "degraded": degraded}
+
+
+def _merge_design(flow: dict, payload: dict) -> dict:
+    """把 character_design 技能的结果合并进设计稿：角色名落到真实成员。"""
+    from skills.work.character_design import engine as design_engine
+
+    members = _members(flow)
+    design = design_engine.design_roster(str(flow.get("task") or ""), members)
+    if not design:
+        return payload
+    real_names = {str(item.get("name") or "") for item in members}
+    merged: list[dict] = []
+    llm_cast = [item for item in (payload.get("cast") or []) if isinstance(item, dict)]
+    for index, item in enumerate(design):
+        name = str(item.get("name") or "")
+        source = llm_cast[index] if index < len(llm_cast) else {}
+        src_name = str(source.get("name") or "")
+        entry = dict(item)
+        if src_name and src_name in real_names and src_name != name:
+            entry["name"] = src_name
+        entry["look"] = {**(source.get("look") or {}), **(item.get("look") or {})}
+        entry["props"] = list(entry.get("props") or []) + [
+            str(prop) for prop in (source.get("props") or []) if prop not in (entry.get("props") or [])
+        ]
+        entry["role"] = str(source.get("role") or entry.get("role") or "主角")
+        merged.append(entry)
+    for item in llm_cast[len(design):]:
+        name = str(item.get("name") or "")
+        if name and name not in real_names:
+            continue
+        merged.append(item)
+    payload = dict(payload)
+    payload["cast"] = merged
+    payload["roster"] = sorted(real_names)
+    return payload
+
+
+def _merge_sync(flow: dict, payload: dict) -> dict:
+    """把 fx_scene 技能识别到的逐句特效合并进时间轴。"""
+    from skills.work.fx_scene import engine as fx_engine
+
+    task = str(flow.get("task") or "")
+    timeline = [item for item in (payload.get("timeline") or []) if isinstance(item, dict)]
+    if timeline:
+        payload = dict(payload)
+        payload["timeline"] = fx_engine.attach_to_timeline(timeline, task)
+        payload.setdefault("beats_per_line", 8)
+    effects = fx_engine.detect_effects(task)
+    if effects:
+        payload = dict(payload)
+        payload["design_effects"] = effects
+    return payload
 
 
 def _summarize(stage_key: str, data: dict) -> str:
@@ -337,6 +403,33 @@ def _assemble(flow: dict) -> dict:
     duration = float((spec.get("sync") or {}).get("duration") or 0)
     style = str((spec.get("design") or {}).get("style") or "watercolor")
     task = str(flow.get("task") or "")
+    lyrics_file = ""
+    audio = ""
+    for item in flow.get("assets") or []:
+        kind = str(item.get("kind") or "")
+        path = str(item.get("path") or "")
+        if kind == "lyrics" and not lyrics_file:
+            lyrics_file = path
+        elif kind == "audio" and not audio:
+            audio = path
+    # 有 LRC：用真实时间轴覆盖分镜的临时时间区块（行数不一致时按顺序对齐）
+    if lyrics_file:
+        try:
+            from pathlib import Path as _Path
+
+            lrc_text = _Path(lyrics_file).read_text(encoding="utf-8", errors="replace")
+            parsed = animation_engine.parse_lrc(lrc_text)
+            rows = spec["storyboard"]["rows"]
+            if parsed and rows:
+                for index, row in enumerate(rows):
+                    if index < len(parsed):
+                        row["t0"] = round(float(parsed[index]["start"]), 2)
+                        row["t1"] = round(float(parsed[index + 1]["start"]), 2) if index + 1 < len(parsed) else row["t0"] + 3.0
+                        if parsed[index].get("text"):
+                            row["lyric"] = str(parsed[index]["text"])
+                duration = round(rows[-1]["t1"] + 0.5, 2)
+        except Exception:  # noqa: BLE001 - LRC 解析失败就沿用工作流时间轴
+            logger.exception("工作流：LRC 对齐失败（用时间轴环节的结果）")
     job = animation_engine.create_job(
         task[:600],
         style=style,
@@ -346,6 +439,8 @@ def _assemble(flow: dict) -> dict:
         renderer="story",
         bpm=bpm,
         duration=duration,
+        lyrics_file=lyrics_file,
+        audio=audio,
         spec=spec,
     )
     job_id = str(job.get("id") or "")

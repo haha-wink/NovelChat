@@ -266,6 +266,7 @@ CREATE TABLE IF NOT EXISTS work_flows (
     kind            TEXT NOT NULL DEFAULT 'mv',         -- mv | generic
     title           TEXT NOT NULL DEFAULT '',
     task            TEXT NOT NULL DEFAULT '',
+    assets          TEXT NOT NULL DEFAULT '[]',          -- 上传的歌词/配乐 [{kind,path,name}]
     stages          TEXT NOT NULL DEFAULT '[]',
     current         INTEGER NOT NULL DEFAULT 0,
     status          TEXT NOT NULL DEFAULT 'running',    -- running | awaiting_review | assembling | done | failed | cancelled
@@ -424,6 +425,10 @@ def init_db() -> None:
             conn.execute(
                 "ALTER TABLE characters ADD COLUMN temperament TEXT NOT NULL DEFAULT '{}'"
             )
+
+        flow_columns = {row[1] for row in conn.execute("PRAGMA table_info(work_flows)")}
+        if flow_columns and "assets" not in flow_columns:
+            conn.execute("ALTER TABLE work_flows ADD COLUMN assets TEXT NOT NULL DEFAULT '[]'")
 
         turn_columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_turns)")}
         if "intent" not in turn_columns:
@@ -2551,6 +2556,7 @@ def clear_history(
 def _row_to_work_flow(row) -> dict:
     data = dict(row)
     data["stages"] = _loads(data.get("stages"), [])
+    data["assets"] = _loads(data.get("assets"), [])
     data["current"] = int(data.get("current") or 0)
     return data
 
@@ -2564,18 +2570,19 @@ def create_work_flow(
     title: str = "",
     task: str = "",
     stages: Optional[list[dict]] = None,
+    assets: Optional[list[dict]] = None,
 ) -> dict:
     flow_id = new_id("wf")
     now = _now()
     with connect() as conn:
         conn.execute(
             "INSERT INTO work_flows "
-            "(id, shelf_id, conversation_id, user_id, kind, title, task, stages, "
+            "(id, shelf_id, conversation_id, user_id, kind, title, task, assets, stages, "
             " current, status, note, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'running', '', ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'running', '', ?, ?)",
             (flow_id, shelf_id or "", conversation_id or "", user_id or "", kind,
              str(title or "")[:200], str(task or "")[:4000],
-             _dumps(stages or []), now, now),
+             _dumps(assets or []), _dumps(stages or []), now, now),
         )
         row = conn.execute("SELECT * FROM work_flows WHERE id = ?", (flow_id,)).fetchone()
     return _row_to_work_flow(row)
@@ -2618,6 +2625,8 @@ def update_work_flow(flow_id: str, **fields: Any) -> Optional[dict]:
     values = dict(fields)
     if "stages" in values:
         values["stages"] = _dumps(values["stages"])
+    if "assets" in values:
+        values["assets"] = _dumps(values["assets"])
     values["updated_at"] = _now()
     columns = ", ".join(f"{key} = ?" for key in values)
     with connect() as conn:

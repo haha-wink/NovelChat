@@ -88,6 +88,18 @@ pending ──开始──▶ running ──完成──▶ awaiting_review
 - 每镜先按 `background_lock` 画同一个世界，只换机位/调度/前景；
 - 分镜 row 的 `cast` 人数会在校验里逐镜核对（少画一个角色会被打回重写）。
 
+## 4.1 素材与两个新技能
+
+- **上传素材进工作流**：`work_flows.assets` 保存本轮上传的 `{kind: lyrics|audio, path, name}`；
+  群聊里 📎 上传后起工作流会一并带上。汇总环节把 `lyrics_file` / `audio` 交给渲染器，
+  有 LRC 时按真实时间轴覆盖分镜的临时时间区块（逐句对齐），渲染完自动混音。
+- **`character_design` 技能**（`skills/work/character_design/`）：从群成员里选**真名**，
+  给出 Clawd 配色、道具（发间小花只给主角/长刀/领带）、母题载体；工作流的「设计」环节
+  会把它和 LLM 草案合并，保证角色名不会停在「男主/女主」。
+- **`fx_scene` 技能**（`skills/work/fx_scene/`）：识别逐句特效并挂到具体歌词行：
+  `tv_swap`（唱到「经理」第 4 拍变锦鲤 + 字幕划改）、`koi_leap`、`star`、`flash`、
+  `wipe`、`petals`、`echo`（首尾呼应）；工作流的「歌词节拍串联」环节自动合并进时间轴。
+
 ## 5. 扩展
 
 - 新任务类型：在 `stages.py` 加一套 stage 定义 + `executor._SCHEMAS` 加产物结构 +

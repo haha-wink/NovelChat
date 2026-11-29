@@ -85,6 +85,7 @@ async def workflow_start(payload: dict) -> dict:
             shelf_id=str(payload.get("shelf_id") or ""),
             user_id=str(payload.get("user_id") or ""),
             text=text,
+            assets=list(payload.get("assets") or []),
         )
     )
     return {"ok": True, "flow": manager.public(flow)}

@@ -278,6 +278,7 @@ async def prepare_node(state: GroupState) -> dict:
                         shelf_id=shelf_id,
                         user_id=state.get("user_id") or "",
                         text=text,
+                        assets=list(state.get("assets") or []),
                     )
                 )
                 workflow_flow = workflow_manager.public(started)

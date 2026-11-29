@@ -122,6 +122,7 @@ def start(
     user_id: str,
     text: str,
     members: Optional[list[dict]] = None,
+    assets: Optional[list[dict]] = None,
 ) -> dict:
     """新建工作流并当场跑第一个环节（整体编排）。返回 flow dict。"""
     stages = stage_defs.default_stages("mv")
@@ -133,6 +134,7 @@ def start(
         title=_title(text),
         task=text,
         stages=stages,
+        assets=list(assets or []),
     )
     _run_and_save(flow["id"], "outline")
     return get(flow["id"]) or flow
