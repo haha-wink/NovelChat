@@ -2,9 +2,9 @@
 
 from fastapi import APIRouter
 
-from api.v1.endpoints import books, characters, chat, knowledge, shelves, system
+from api.v1.endpoints import books, characters, chat, knowledge, shelves, system, workflow
 
 router = APIRouter()
 
-for _module in (system, books, shelves, characters, knowledge, chat):
+for _module in (system, books, shelves, characters, knowledge, chat, workflow):
     router.include_router(_module.router)

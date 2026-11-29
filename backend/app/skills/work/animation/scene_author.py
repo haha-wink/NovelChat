@@ -78,16 +78,24 @@ glow(x, y, r, '#FFC766', a=1)  // 发光（星星/灯/魔法；唯一不是颜�
 flash(k, '#FFFDF6')  // 全屏闪白，k 0..1
 iris(cx, cy, r, PAL.ink)  // 圆形遮罩/开场收尾
 
-## 角色（必须用角色卡，不要自己画人）
-castPick('female'|'male')  // 返回角色卡（主角在第一个）
-castFigure(c, x, y, u, { ...clawd 参数 })  // 在 (x,y) 地面点画角色；u 是身体单位（约 H*0.03~0.05）
+## 角色（必须用角色卡，不要自己画人）——支持同框多角色
+castPick('female'|'male')      // 兜底取一个角色卡
+castByName('角色名')            // 按分镜里写的名字取角色卡（优先用它；取不到就 castPick 兜底）
+castByKey('c0')                // 按 key 取
+castFigure(c, x, y, u, { ...clawd 参数 })  // 在 (x,y) 地面点画一个角色；同一镜可调用多次画多人
   常用参数：{ view:'front'|'q'|'side', flip:true, walk:相位, aL:0..1, aR:0..1,
              mouth:'smile', eyes:'happy', blush:.4, emote:'heart', emoteK:1 }
   动作：jump(t,t0,t1,h) / take(t,t0) / stroll(t,t0,t1,x0,x1,u) 返回可直接展开的参数
   表情：feel('happy'|'sad'|'surprised', t) / emotions(t, keys)
-  不要给角色换颜色（配色就是角色卡）；不要画第二个主角。
+  不要给角色换颜色（配色就是角色卡）。
   尺寸：u 取 H*0.026~H*0.032（角色高度约画面的 1/4~1/3），放在画面下三分之一；
-  不要把角色放大到占满画面；emote（飘心/感叹号）只在分镜明确要时用。
+  两个角色同框时左右错开（例如 x=W*0.36 / W*0.64），不要叠在一起；
+  分镜 row 里写了哪些角色（cast 字段），这一镜就必须把每个角色各画一次。
+
+## 背景锁定（整片同一个世界）
+- 全片共享背景：按 spec 里的 background_lock（set/invariant）画同一套远景、地面、天色；
+  每个镜头只换机位、角色调度和前景，不要每镜换一个世界。
+- 背景元素用同一个绘制方式（同一套配色/纹理），时段变化只改光和色温。
 
 ## 镜头 / 转场
 camBegin(cx, cy, zoom, rot) ... camEnd()  // 推拉摇移：在镜头里画，坐标仍用 1920×1080
@@ -142,16 +150,19 @@ def _clean(raw: str) -> str:
 
 
 def _row_payload(index: int, row: dict) -> dict:
+    cast_names = row.get("cast") or []
     return {
         "key": f"s{index}",
         "t0": round(float(row.get("t0") or 0), 2),
         "t1": round(float(row.get("t1") or 0), 2),
         "lyric": str(row.get("lyric") or ""),
         "beat": str(row.get("beat") or ""),
-        "place": str(row.get("place") or ""),
-        "event": str(row.get("event") or ""),
-        "action": str(row.get("action") or ""),
+        "set": str(row.get("set") or row.get("place") or ""),
+        "cast": [str(name) for name in cast_names],
+        "blocking": str(row.get("blocking") or ""),
+        "event": str(row.get("event") or row.get("action") or ""),
         "camera": str(row.get("camera") or ""),
+        "fx": str(row.get("fx") or ""),
     }
 
 
@@ -172,6 +183,8 @@ def _cast_payload(cast: list[dict]) -> list[dict]:
 def _batch_prompt(
     board: dict, cast: list[dict], rows: list[tuple[int, dict]], note: str,
 ) -> list[dict]:
+    spec = board.get("spec") if isinstance(board.get("spec"), dict) else {}
+    lock = spec.get("background_lock") or board.get("background_lock") or {}
     lead = (cast[0].get("name") if cast else "") or "主角"
     total = float(board.get("duration") or rows[-1][1].get("t1") or 12)
     payload = [_row_payload(index, row) for index, row in rows]
@@ -182,7 +195,8 @@ def _batch_prompt(
     )
     user = (
         f"{API_DOC}\n\n## 这支 MV\n"
-        f"- 片长：{total:.2f}s；主角：{lead}（castPick + castFigure）\n"
+        f"- 片长：{total:.2f}s；主角：{lead}（castByName + castFigure）\n"
+        f"- 背景锁定：{json.dumps(lock, ensure_ascii=False)}\n"
         f"- 角色卡：{json.dumps(_cast_payload(cast), ensure_ascii=False)}\n"
         f"- 这几句的分镜（一句一个镜头，时间就是绝对秒数）："
         f"{json.dumps(payload, ensure_ascii=False)}\n\n"
@@ -193,9 +207,10 @@ def _batch_prompt(
         "  window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};\n"
         f"{lines}\n"
         "})();\n"
-        "要求：每个镜头先铺满背景，再画中景/角色/前景；按 place/event/action/camera 画成水彩；"
-        "有人物出镜就 castFigure（u=H*0.028 左右，角色别占满画面）；镜头之间可以在开头/结尾加 brushWipe 转场；"
-        "不要写字幕；不要在画面里贴 emoji 或飘心，除非分镜写了。"
+        "要求：每个镜头先按背景锁定铺满同一个世界，再画中景/角色/前景；按 event/camera 画成水彩；"
+        "row 的 cast 里有几个人就 castFigure 画几个人（castByName 取卡，左右错开，u≈H*0.028）；"
+        "row 的 fx 写了特效（闪白/擦除/发光等）就在该镜里表现出来；"
+        "镜头之间可以在开头/结尾加 brushWipe 转场；不要写字幕；不要贴 emoji 或飘心，除非分镜写了。"
     )
     if note:
         user += f"\n这一版要满足的修改：{note[:500]}\n"
@@ -203,7 +218,30 @@ def _batch_prompt(
     return [{"role": "system", "content": SYSTEM}, {"role": "user", "content": user}]
 
 
-def _validate_chunk(code: str, cast: list[dict], keys: list[str]) -> list[str]:
+def _expected_cast_counts(rows: list[tuple[int, dict]]) -> dict[str, int]:
+    return {
+        f"s{index}": len([name for name in (row.get("cast") or []) if str(name).strip()])
+        for index, row in rows
+    }
+
+
+def _cast_count_in_shot(code: str, key: str, next_key: str | None) -> int:
+    start = code.find(f'__SCENE_SHOTS["{key}"]')
+    if start < 0:
+        start = code.find(f"__SCENE_SHOTS['{key}']")
+    if start < 0:
+        return 0
+    end = len(code)
+    if next_key:
+        for marker in (f'__SCENE_SHOTS["{next_key}"]', f"__SCENE_SHOTS['{next_key}']"):
+            found = code.find(marker, start + 1)
+            if found > 0:
+                end = min(end, found)
+    return code[start:end].count("castFigure")
+
+
+def _validate_chunk(code: str, cast: list[dict], keys: list[str],
+                    rows: list[tuple[int, dict]] | None = None) -> list[str]:
     problems: list[str] = []
     if len(code.encode("utf-8")) > MAX_CHUNK_BYTES:
         problems.append("输出太长（>45KB）")
@@ -220,6 +258,19 @@ def _validate_chunk(code: str, cast: list[dict], keys: list[str]) -> list[str]:
     unknown = _undeclared(code)
     if unknown:
         problems.append("用了没声明过的变量：" + "、".join(unknown) + "（先 const/let 声明）")
+    if rows:
+        expected = _expected_cast_counts(rows)
+        ordered = [f"s{index}" for index, _row in rows]
+        for position, key in enumerate(ordered):
+            need = expected.get(key, 0)
+            if need <= 0:
+                continue
+            next_key = ordered[position + 1] if position + 1 < len(ordered) else None
+            got = _cast_count_in_shot(code, key, next_key)
+            if got < need:
+                problems.append(
+                    f"镜头 {key} 要画 {need} 个角色（分镜 cast 写了），"
+                    f"实际只出现 {got} 次 castFigure")
 
     node = shutil.which("node")
     if node:
@@ -242,7 +293,7 @@ W H T DUR PAL STYLE PIXEL CAM
 clamp lerp ease easeOut backOut seg frac hash jit boilSeed random randomSeed
 rectPts ellPts rrPts starPts paint paintAt inkLine glow flash iris camBegin camEnd toScreen
 brushWipe shots drawWorld letter sfx through ribbon centred mixCol
-castPick castFigure clawd jump take stroll feel emotions turn spinView
+castPick castFigure castByName castByKey castAll clawd jump take stroll feel emotions turn spinView
 Math PI TWO_PI abs sin cos tan asin acos atan atan2 sqrt pow exp log min max floor ceil round sign
 Object Array JSON Number String Boolean Date Error Set Map isNaN isFinite parseInt parseFloat
 Infinity NaN true false null undefined this window document console
@@ -432,11 +483,14 @@ def author(
     cast: list[dict] | None = None,
     *,
     note: str = "",
+    spec: dict | None = None,
     max_attempts: int = 2,
 ) -> dict:
     """让 LLM 按分镜逐镜写场景；个别镜头失败用保底镜头，整体失败返回 ok=False。"""
     project = Path(project).resolve()
     cast = list(cast or [])
+    if isinstance(spec, dict) and spec and not board.get("spec"):
+        board = {**board, "spec": spec}
     rows = list(board.get("rows") or [])
     if not rows:
         return {"ok": False, "error": "分镜是空的，没法写场景", "attempts": 0}
@@ -461,7 +515,7 @@ def author(
                 problems = [f"模型调用失败：{exc}"]
                 break
             code = _clean(raw)
-            problems = _validate_chunk(code, cast, keys)
+            problems = _validate_chunk(code, cast, keys, rows=batch)
             if not problems:
                 break
             messages = messages + [

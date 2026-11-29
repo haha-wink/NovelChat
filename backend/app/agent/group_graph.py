@@ -31,6 +31,7 @@ START → prepare → pick ─┬─(有人)─→ speak ─┬─(本批还有)
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import operator
 from typing import Annotated, Any, TypedDict
@@ -104,6 +105,26 @@ def _emit(payload: dict) -> None:
     """往自定义流里写一个事件。"""
     get_stream_writer()(payload)
 
+
+
+def _workflow_review_text(flow: dict) -> str:
+    """把工作流当前环节渲染成一句给用户看的话（附审核方式）。"""
+    from services.workflow import stages as stage_defs
+
+    stages = flow.get("stages") or []
+    index = int(flow.get("current") or 0)
+    stage = stages[index] if index < len(stages) else {}
+    titles = " → ".join(str(item.get("title") or "") for item in stages)
+    lines = [
+        f"我把这个任务拆成了 {len(stages)} 个环节：{titles}。",
+        f"现在完成第 {index + 1} 个「{stage.get('title') or ''}」：{stage.get('summary') or ''}",
+        "审核方式：点下面的「通过」进下一环节；要改就点「驳回」并说改哪里；"
+        "也可以跳回之前任意环节重做。全部环节通过后才开始串联成片。",
+    ]
+    data = stage.get("data") or {}
+    if data.get("cannot_do"):
+        lines.append("说明：这部分渲染器做不到——" + "；".join(map(str, data["cannot_do"]))[:300])
+    return "\n".join(lines)
 
 
 def _admin_summary_just_said(shelf_id: str, conversation_id: str, summary: str) -> bool:
@@ -211,6 +232,88 @@ async def prepare_node(state: GroupState) -> dict:
         session_id=state.get("session_id") or "",
     )
     _emit({"type": "user", "text": text, "mentions": mentions})
+
+    # 【工作流】工作模式下的大任务（MV/成片）先拆成子任务，逐环节人工审核。
+    # 群聊图没有 checkpointer，所以审核是跨请求的：这里只负责"开始"或"处理一句审核指令"。
+    workflow_flow = None
+    workflow_reply = ""
+    if mode == "work" and str(state.get("api_key") or ""):
+        try:
+            from services.workflow import manager as workflow_manager
+
+            active_flow = workflow_manager.active(conversation_id)
+            replay = bool(
+                active_flow
+                and " ".join(text.split()) == " ".join(str(active_flow.get("task") or "").split())
+            )
+            if replay:
+                # 断线重连/重复提交同一条需求：环节已经在等审核了，别再跑一遍
+                return {
+                    "members": members, "names": names, "mentions": mentions,
+                    "transcript": [{"speaker": "用户", "text": text}],
+                    "spoken": [], "last_speaker_id": "", "pending_forced": [],
+                    "round_no": 0, "queue": [], "finished": True,
+                    "greeting": greeting, "conversation_id": conversation_id,
+                    "skill_block": "", "skill_name": "",
+                }
+            command = await asyncio.to_thread(
+                functools.partial(
+                    workflow_manager.handle_chat_command,
+                    conversation_id,
+                    text,
+                    shelf_id=shelf_id,
+                    user_id=state.get("user_id") or "",
+                )
+            )
+            if command:
+                workflow_reply = str(command.get("reply") or "")
+                workflow_flow = command.get("flow")
+            elif (workflow_manager.looks_like_mv(text)
+                  and len(" ".join(text.split())) > 8
+                  and workflow_manager.active(conversation_id) is None):
+                started = await asyncio.to_thread(
+                    functools.partial(
+                        workflow_manager.start,
+                        conversation_id=conversation_id,
+                        shelf_id=shelf_id,
+                        user_id=state.get("user_id") or "",
+                        text=text,
+                    )
+                )
+                workflow_flow = workflow_manager.public(started)
+                workflow_reply = _workflow_review_text(started)
+        except Exception:  # noqa: BLE001 - 工作流失败不能挡住普通群聊
+            logger.exception("工作流启动/审核失败（退回普通管理员流程）")
+
+    if workflow_reply:
+        if workflow_flow:
+            _emit({"type": "workflow", "flow": workflow_flow})
+        db.add_chat_turn(
+            shelf_id=shelf_id,
+            conversation_id=conversation_id,
+            user_id=state.get("user_id") or "",
+            role="system",
+            speaker_name="管理员",
+            content=workflow_reply,
+            session_id=state.get("session_id") or "",
+        )
+        _emit({"type": "admin_done", "text": workflow_reply, "jobs": []})
+        return {
+            "members": members,
+            "names": names,
+            "mentions": mentions,
+            "transcript": [{"speaker": "用户", "text": text}],
+            "spoken": [],
+            "last_speaker_id": "",
+            "pending_forced": [],
+            "round_no": 0,
+            "queue": [],
+            "finished": True,
+            "greeting": greeting,
+            "conversation_id": conversation_id,
+            "skill_block": "",
+            "skill_name": "",
+        }
 
     # 【管理员】工作模式由管理员对用户：规划 → 派发 → 观察 → 再规划。
     # 角色 Agent 只对管理员负责（汇报进工作记忆），不直接对用户说话；

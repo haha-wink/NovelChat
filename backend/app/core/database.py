@@ -255,6 +255,26 @@ CREATE TABLE IF NOT EXISTS working_memory (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wm_conv ON working_memory(conversation_id, agent_id, created_at);
+
+-- 工作流：把一个大任务拆成若干子任务，逐个跑 + 人工审核，全部通过后再串联成片。
+-- stages 是一段 JSON：每个环节有 key/title/goal/status/summary/data/review。
+CREATE TABLE IF NOT EXISTS work_flows (
+    id              TEXT PRIMARY KEY,
+    shelf_id        TEXT NOT NULL DEFAULT '',
+    conversation_id TEXT NOT NULL DEFAULT '',
+    user_id         TEXT NOT NULL DEFAULT '',
+    kind            TEXT NOT NULL DEFAULT 'mv',         -- mv | generic
+    title           TEXT NOT NULL DEFAULT '',
+    task            TEXT NOT NULL DEFAULT '',
+    stages          TEXT NOT NULL DEFAULT '[]',
+    current         INTEGER NOT NULL DEFAULT 0,
+    status          TEXT NOT NULL DEFAULT 'running',    -- running | awaiting_review | assembling | done | failed | cancelled
+    note            TEXT NOT NULL DEFAULT '',
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_work_flow_conv ON work_flows(conversation_id, updated_at);
 """
 
 #: 老库迁移时自动创建的书库 / 书架名称
@@ -2523,6 +2543,94 @@ def clear_history(
             f"DELETE FROM chat_turns WHERE {' AND '.join(clauses)}", tuple(params)
         )
     return cursor.rowcount
+
+
+# ---------------------------------------------------------------------------
+# 工作流（子任务 + 人工审核）
+# ---------------------------------------------------------------------------
+def _row_to_work_flow(row) -> dict:
+    data = dict(row)
+    data["stages"] = _loads(data.get("stages"), [])
+    data["current"] = int(data.get("current") or 0)
+    return data
+
+
+def create_work_flow(
+    *,
+    shelf_id: str = "",
+    conversation_id: str = "",
+    user_id: str = "",
+    kind: str = "mv",
+    title: str = "",
+    task: str = "",
+    stages: Optional[list[dict]] = None,
+) -> dict:
+    flow_id = new_id("wf")
+    now = _now()
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO work_flows "
+            "(id, shelf_id, conversation_id, user_id, kind, title, task, stages, "
+            " current, status, note, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 'running', '', ?, ?)",
+            (flow_id, shelf_id or "", conversation_id or "", user_id or "", kind,
+             str(title or "")[:200], str(task or "")[:4000],
+             _dumps(stages or []), now, now),
+        )
+        row = conn.execute("SELECT * FROM work_flows WHERE id = ?", (flow_id,)).fetchone()
+    return _row_to_work_flow(row)
+
+
+def get_work_flow(flow_id: str) -> Optional[dict]:
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM work_flows WHERE id = ?", (flow_id,)).fetchone()
+    return _row_to_work_flow(row) if row else None
+
+
+def latest_work_flow(conversation_id: str, *, active_only: bool = False) -> Optional[dict]:
+    sql = "SELECT * FROM work_flows WHERE conversation_id = ?"
+    params: list[Any] = [conversation_id or ""]
+    if active_only:
+        sql += " AND status NOT IN ('done', 'cancelled', 'failed')"
+    sql += " ORDER BY updated_at DESC, created_at DESC LIMIT 1"
+    with connect() as conn:
+        row = conn.execute(sql, tuple(params)).fetchone()
+    return _row_to_work_flow(row) if row else None
+
+
+def list_work_flows(conversation_id: str = "", *, limit: int = 20) -> list[dict]:
+    clauses = ""
+    params: list[Any] = []
+    if conversation_id:
+        clauses = " WHERE conversation_id = ?"
+        params.append(conversation_id)
+    with connect() as conn:
+        rows = conn.execute(
+            f"SELECT * FROM work_flows{clauses} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [_row_to_work_flow(row) for row in rows]
+
+
+def update_work_flow(flow_id: str, **fields: Any) -> Optional[dict]:
+    if not fields:
+        return get_work_flow(flow_id)
+    values = dict(fields)
+    if "stages" in values:
+        values["stages"] = _dumps(values["stages"])
+    values["updated_at"] = _now()
+    columns = ", ".join(f"{key} = ?" for key in values)
+    with connect() as conn:
+        conn.execute(
+            f"UPDATE work_flows SET {columns} WHERE id = ?", (*values.values(), flow_id)
+        )
+    return get_work_flow(flow_id)
+
+
+def delete_work_flow(flow_id: str) -> bool:
+    with connect() as conn:
+        cursor = conn.execute("DELETE FROM work_flows WHERE id = ?", (flow_id,))
+    return bool(cursor.rowcount)
 
 
 def delete_chat_turns(turn_ids: list[str]) -> int:

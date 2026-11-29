@@ -1,0 +1,90 @@
+"""工作流 API：查当前流程 / 审核 / 取消 / 手动开始。
+
+审核是跨请求的：群聊图没有 checkpointer，前端靠轮询这个接口渲染审核面板，
+点「通过 / 驳回 / 跳回」直接调 ``/review``；后台线程推进下一环节。
+"""
+
+from __future__ import annotations
+
+import anyio
+import functools
+
+from fastapi import APIRouter, HTTPException
+
+from api.v1.deps import *  # noqa: F401,F403
+
+router = APIRouter()
+
+
+@router.get("/workflow/current")
+async def workflow_current(conversation_id: str = "", full: int = 0) -> dict:
+    """当前对话里未结束的工作流（前端审核面板轮询）。"""
+    from services.workflow import manager
+
+    flow = await anyio.to_thread.run_sync(
+        functools.partial(manager.active, conversation_id)
+    )
+    return {"flow": manager.public(flow, full=bool(full))}
+
+
+@router.get("/workflow/{flow_id}")
+async def workflow_detail(flow_id: str, full: int = 0) -> dict:
+    from services.workflow import manager
+
+    flow = await anyio.to_thread.run_sync(functools.partial(manager.get, flow_id))
+    if not flow:
+        raise HTTPException(status_code=404, detail="工作流不存在")
+    return {"flow": manager.public(flow, full=bool(full))}
+
+
+@router.post("/workflow/{flow_id}/review")
+async def workflow_review(flow_id: str, payload: dict) -> dict:
+    """审核一个环节：通过 / 驳回（带修改意见）/ 跳回之前任意环节。"""
+    from services.workflow import manager
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(
+            manager.review,
+            flow_id,
+            decision=str(payload.get("decision") or "approve"),
+            note=str(payload.get("note") or ""),
+            jump_to=str(payload.get("jump_to") or ""),
+            stage_key=str(payload.get("stage_key") or ""),
+        )
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "审核失败")
+    return result
+
+
+@router.post("/workflow/{flow_id}/cancel")
+async def workflow_cancel(flow_id: str) -> dict:
+    from services.workflow import manager
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager.cancel, flow_id)
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error") or "取消失败")
+    return result
+
+
+@router.post("/workflow/start")
+async def workflow_start(payload: dict) -> dict:
+    """手动开始一条工作流（调试 / 非群聊入口用）。"""
+    from services.workflow import manager
+
+    conversation_id = str(payload.get("conversation_id") or "")
+    text = str(payload.get("text") or "")
+    if not conversation_id or not text:
+        raise HTTPException(status_code=400, detail="需要 conversation_id 和 text")
+    flow = await anyio.to_thread.run_sync(
+        functools.partial(
+            manager.start,
+            conversation_id=conversation_id,
+            shelf_id=str(payload.get("shelf_id") or ""),
+            user_id=str(payload.get("user_id") or ""),
+            text=text,
+        )
+    )
+    return {"ok": True, "flow": manager.public(flow)}

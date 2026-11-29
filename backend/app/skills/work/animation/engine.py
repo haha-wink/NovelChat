@@ -253,6 +253,66 @@ def _touch(job_id: str, stage: str, **extra) -> None:
         _write_status(job)
 
 
+def _resolve_cast_names(names: list, cast_list: list[dict]) -> list[str]:
+    """把「男主/女主/她」这类描述映射到角色卡真名；找不到的（道具/群众）不进 cast。"""
+    by_name = {str(item.get("name") or ""): str(item.get("name") or "") for item in cast_list}
+    females = [str(item.get("name") or "") for item in cast_list if item.get("gender") == "f"]
+    males = [str(item.get("name") or "") for item in cast_list if item.get("gender") == "m"]
+    resolved: list[str] = []
+    for raw in names or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        if text in by_name:
+            resolved.append(text)
+            continue
+        if any(word in text for word in ("女主", "女一", "少女", "她")) and females:
+            resolved.append(females[0])
+        elif any(word in text for word in ("男主", "男一", "少年", "他")) and males:
+            resolved.append(males[0])
+        elif any(word in text for word in ("男主", "女主")) and cast_list:
+            resolved.append(str(cast_list[0].get("name") or ""))
+    return list(dict.fromkeys(item for item in resolved if item))
+
+
+def _board_from_spec(spec: dict, job: dict, cast_list: list[dict]) -> dict:
+    """工作流 spec → storyboard dict（scene_author/story_gen 都吃这一套）。"""
+    sync = spec.get("sync") or {}
+    rows = []
+    for index, row in enumerate((spec.get("storyboard") or {}).get("rows") or []):
+        item = dict(row) if isinstance(row, dict) else {}
+        item.setdefault("t0", 0.0)
+        item.setdefault("t1", float(item.get("t0") or 0) + 3.0)
+        item.setdefault("lyric", "")
+        item.setdefault("set", (spec.get("background_lock") or {}).get("set") or "")
+        item["cast"] = _resolve_cast_names(list(item.get("cast") or []), cast_list)
+        item.setdefault("blocking", "")
+        item.setdefault("event", "")
+        item.setdefault("camera", "")
+        item.setdefault("transition", "")
+        item.setdefault("fx", "")
+        item["_index"] = index
+        rows.append(item)
+    duration = float(sync.get("duration") or spec.get("duration") or 0)
+    if not duration and rows:
+        duration = float(rows[-1].get("t1") or 0)
+    return {
+        "logline": f"{str(job.get('prompt') or '')[:80]}",
+        "style": str((spec.get("design") or {}).get("style") or job.get("style") or "watercolor"),
+        "bpm": float(sync.get("bpm") or job.get("bpm") or 0),
+        "duration": duration,
+        "medium": "watercolor",
+        "world": str(spec.get("world") or ""),
+        "background_lock": spec.get("background_lock") or {},
+        "motif": str(spec.get("motif") or ""),
+        "cast": cast_list,
+        "rows": rows,
+        "limits": [],
+        "prompt": str(job.get("prompt") or "")[:400],
+        "spec": spec,
+    }
+
+
 def _needs_storyboard(prompt: str) -> bool:
     text = str(prompt or "")
     return any(hint in text for hint in STORYBOARD_GATE_HINTS)
@@ -620,7 +680,16 @@ def _run_job(job_id: str) -> None:
             cast_list = cast_module.build_cast(shelf_id, str(job.get("prompt") or ""))
             (storyboard_dir / "cast.json").write_text(
                 json.dumps(cast_list, ensure_ascii=False, indent=2), encoding="utf-8")
-            board = board_gen.load(storyboard_dir)
+            spec = job.get("spec") if isinstance(job.get("spec"), dict) else None
+            board = None
+            if spec and (spec.get("storyboard") or {}).get("rows"):
+                # 工作流已经把分镜/角色/背景锁定/逐句特效审过了：直接采用
+                board = _board_from_spec(spec, job, cast_list)
+                logger.info("采用工作流 spec：%d 行分镜，背景锁=%s",
+                            len(board.get("rows") or []),
+                            (spec.get("background_lock") or {}).get("set") or "")
+            if board is None:
+                board = board_gen.load(storyboard_dir)
             if not board or not board.get("rows"):
                 board = board_gen.build(
                     _lyric_timeline(job)[0],
@@ -711,6 +780,7 @@ def _run_job(job_id: str) -> None:
         # 场景作者（Phase 2）：按 STORYBOARD.md 让 LLM 写每个镜头的水彩场景代码；
         # 失败/用户给了分镜图时保留 story_gen 的固定分镜（不阻塞出片）
         if (str(job.get("renderer") or "") == "story" and not already_built
+                and caps["renderer"] != "fake"
                 and not list(job.get("images") or [])):
             try:
                 from skills.work.animation import scene_author
@@ -725,6 +795,7 @@ def _run_job(job_id: str) -> None:
                 authored = scene_author.author(
                     project, board or {}, cast_list,
                     note=str(job.get("author_note") or ""),
+                    spec=job.get("spec") if isinstance(job.get("spec"), dict) else None,
                 )
                 generated = generated_path
                 fallback = int(authored.get("used_fallback") or 0)
@@ -901,6 +972,8 @@ def create_job(
     renderer: str = "",
     images: Optional[list[str]] = None,
     bpm: float = 0.0,
+    #: 工作流产出的渲染 spec：{background_lock, cast_names, design_cast, storyboard{rows}, sync, ...}
+    spec: Optional[dict] = None,
 ) -> dict:
     """起一个渲染任务，立刻返回（渲染在后台线程）。"""
     job_id = f"anim_{uuid.uuid4().hex[:12]}"
@@ -940,6 +1013,8 @@ def create_job(
         "images": [str(path) for path in (images or []) if str(path or "").strip()],
         #: 节拍（154 = 每拍 0.3896s）：剧情镜头按这个做呼吸/切点脉冲
         "bpm": float(bpm or 0),
+        #: 工作流给的结构化 spec（分镜/角色/背景锁/逐句特效）；没有就按需求现生成
+        "spec": spec if isinstance(spec, dict) else None,
         #: 需求指纹 + 这是第几次：连续相似时提示 agent 换思路，而不是重做一遍
         "fingerprint": fingerprint,
         "repeat_count": previous + 1,
@@ -950,6 +1025,12 @@ def create_job(
     }
     with _LOCK:
         _JOBS[job_id] = job
+    if isinstance(job.get("spec"), dict):
+        try:
+            (folder / "spec.json").write_text(
+                json.dumps(job["spec"], ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:  # noqa: BLE001 - spec 写不进去不影响渲染
+            logger.exception("写 spec.json 失败")
     _write_status(job)
 
     if background:

@@ -1,0 +1,211 @@
+<template>
+  <section v-if="flow && flow.stages?.length && !hidden" class="workflow-panel">
+    <header class="wf-head">
+      <strong>🧭 工作流</strong>
+      <span class="wf-title">{{ flow.title }}</span>
+      <span class="wf-state" :class="'is-' + flow.status">{{ flowStateText }}</span>
+      <button class="wf-close" title="收起（流程还在，回聊天里说「通过」也行）" @click="hidden = true">×</button>
+    </header>
+
+    <ol class="wf-stages">
+      <li
+        v-for="(stage, index) in flow.stages"
+        :key="stage.key"
+        class="wf-stage"
+        :class="['is-' + stage.status, { current: index === flow.current }]"
+      >
+        <span class="wf-idx">{{ index + 1 }}</span>
+        <span class="wf-name">{{ stage.title }}</span>
+        <span class="wf-badge">{{ stage.status_label }}</span>
+        <button
+          v-if="canJump(stage, index)"
+          class="wf-jump"
+          :disabled="busy"
+          title="回到这个环节重做（后面的环节会重置）"
+          @click="jump(stage.key)"
+        >重做</button>
+      </li>
+    </ol>
+
+    <div v-if="current" class="wf-current">
+      <p class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
+
+      <details v-if="current.data_preview" class="wf-data">
+        <summary>本环节产物</summary>
+        <pre>{{ pretty(current.data_preview) }}</pre>
+      </details>
+
+      <div v-if="current.status === 'awaiting_review'" class="wf-review">
+        <textarea
+          v-model="note"
+          rows="2"
+          :disabled="busy"
+          placeholder="要改哪里？例如「车站换成雨夜、两个主角要同框」；留空点通过也可以"
+        ></textarea>
+        <div class="wf-actions">
+          <button class="primary" :disabled="busy" @click="approve">
+            {{ busy ? '提交中…' : '通过，进下一环节' }}
+          </button>
+          <button class="ghost" :disabled="busy || !note.trim()" @click="reject">
+            驳回并修改
+          </button>
+        </div>
+      </div>
+      <p v-else-if="current.status === 'running'" class="wf-running">
+        管理员正在做「{{ current.title }}」这个环节…
+      </p>
+      <p v-else-if="current.status === 'failed'" class="wf-error">
+        这个环节失败了：{{ current.summary }}
+      </p>
+
+      <p v-if="current.key === 'assembly' && jobId" class="wf-job">
+        成片任务：<a :href="`/api/animation/${jobId}/video`" target="_blank" rel="noreferrer">{{ jobId }}</a>
+        —— 到右侧任务栏看试片/进度，确认后点下方通过。
+      </p>
+    </div>
+
+    <p v-if="flow.status === 'done'" class="wf-done">
+      全部环节已通过，成片在任务栏里；确认成片后这条流程就完成了。
+    </p>
+    <p v-if="error" class="wf-error">{{ error }}</p>
+  </section>
+</template>
+
+<script setup>
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+
+import { useApp } from '../stores/app.js'
+
+const { group, mode } = useApp()
+
+const flow = ref(null)
+const hidden = ref(false)
+const busy = ref(false)
+const note = ref('')
+const error = ref('')
+let timer = null
+
+const current = computed(() => {
+  if (!flow.value?.stages?.length) return null
+  const index = flow.value.current || 0
+  return flow.value.stages[index] || null
+})
+
+const jobId = computed(() => {
+  const stage = flow.value?.stages?.find((item) => item.key === 'assembly')
+  if (!stage?.data_preview) return ''
+  try {
+    return JSON.parse(stage.data_preview).job_id || ''
+  } catch (err) {
+    return ''
+  }
+})
+
+const flowStateText = computed(() => ({
+  running: '进行中',
+  awaiting_review: '待审核',
+  done: '已完成',
+  cancelled: '已取消',
+  failed: '失败'
+}[flow.value?.status] || flow.value?.status || ''))
+
+async function load() {
+  if (!group.conversationId || mode.value !== 'work') {
+    flow.value = null
+    return
+  }
+  try {
+    const response = await fetch(
+      `/api/workflow/current?conversation_id=${encodeURIComponent(group.conversationId)}&full=1`
+    )
+    if (!response.ok) return
+    const data = await response.json()
+    flow.value = data.flow || null
+    if (flow.value) hidden.value = false
+    error.value = ''
+  } catch (err) {
+    // 轮询失败静默，下一轮再试
+  }
+}
+
+async function submit(payload) {
+  if (!flow.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.value.id}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      error.value = data.detail || data.error || '审核没提交上'
+      return
+    }
+    note.value = ''
+    await load()
+  } catch (err) {
+    error.value = `审核失败：${err?.message || err}`
+  } finally {
+    busy.value = false
+  }
+}
+
+function approve() {
+  submit({ decision: 'approve' })
+}
+
+function reject() {
+  if (!note.value.trim()) return
+  submit({ decision: 'reject', note: note.value.trim() })
+}
+
+function jump(key) {
+  submit({ decision: 'reject', jump_to: key, note: note.value.trim() })
+}
+
+function canJump(stage, index) {
+  if (!flow.value) return false
+  if (flow.value.status === 'done') return false
+  return index < (flow.value.current || 0) || stage.status === 'approved'
+}
+
+function pretty(raw) {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch (err) {
+    return raw
+  }
+}
+
+function startPolling() {
+  stopPolling()
+  load()
+  timer = setInterval(load, 5000)
+}
+
+function stopPolling() {
+  if (timer) {
+    clearInterval(timer)
+    timer = null
+  }
+}
+
+watch(
+  () => [group.conversationId, mode.value],
+  () => {
+    if (mode.value === 'work') startPolling()
+    else {
+      stopPolling()
+      flow.value = null
+    }
+  }
+)
+
+onMounted(() => {
+  if (mode.value === 'work') startPolling()
+})
+
+onUnmounted(stopPolling)
+</script>

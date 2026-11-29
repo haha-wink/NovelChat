@@ -1695,3 +1695,166 @@ body.resizing-task {
     max-height: 42vh;
   }
 }
+
+/* 工作流：子任务 + 人工审核面板 */
+.workflow-panel {
+  margin: 8px 14px 0;
+  border: 1px dashed rgba(58, 92, 160, 0.45);
+  background: rgba(58, 92, 160, 0.05);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+.wf-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.wf-title {
+  flex: 1;
+  color: #5b4b3f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-state {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef2fb;
+  color: #3c5a9e;
+}
+
+.wf-state.is-awaiting_review {
+  background: #fff1e6;
+  color: #b8502f;
+}
+
+.wf-state.is-done {
+  background: #e8f5ec;
+  color: #2f8f5b;
+}
+
+.wf-close {
+  border: none;
+  background: none;
+  cursor: pointer;
+  color: #8a7f76;
+  font-size: 16px;
+  line-height: 1;
+}
+
+.wf-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  padding: 0;
+  margin: 8px 0;
+}
+
+.wf-stage {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid rgba(43, 34, 51, 0.12);
+  border-radius: 999px;
+  padding: 3px 8px;
+  background: #fff;
+}
+
+.wf-stage.current {
+  border-color: #d97757;
+}
+
+.wf-stage.is-approved {
+  background: #eef7f1;
+}
+
+.wf-stage.is-running {
+  background: #fff7ee;
+}
+
+.wf-stage.is-awaiting_review {
+  background: #fff1e6;
+}
+
+.wf-idx {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #eee;
+  text-align: center;
+  line-height: 16px;
+  font-size: 10px;
+}
+
+.wf-badge {
+  color: #8a7f76;
+  font-size: 11px;
+}
+
+.wf-jump {
+  border: 1px solid rgba(217, 119, 87, 0.5);
+  background: rgba(217, 119, 87, 0.08);
+  color: #b8502f;
+  border-radius: 999px;
+  font-size: 10px;
+  padding: 1px 6px;
+  cursor: pointer;
+}
+
+.wf-current {
+  margin-top: 4px;
+}
+
+.wf-summary {
+  margin: 4px 0;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.wf-data pre {
+  max-height: 160px;
+  overflow: auto;
+  background: #fffdf8;
+  padding: 8px;
+  border-radius: 8px;
+  font-size: 11px;
+}
+
+.wf-review textarea {
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(43, 34, 51, 0.18);
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.wf-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.wf-running,
+.wf-job,
+.wf-done,
+.wf-error {
+  margin: 6px 0 0;
+  font-size: 12px;
+}
+
+.wf-error {
+  color: #b8502f;
+}
+
+.wf-done {
+  color: #2f8f5b;
+}

@@ -68,7 +68,7 @@ _PROPS = (
 
 _FEMALE = ("女", "她", "少女", "女孩", "姑娘", "小姐", "夫人", "公主",
            "姐姐", "妹妹", "妈妈", "母亲", "阿姨", "姑娘")
-_MALE = ("男主", "少年", "男孩", "青年", "先生", "哥哥", "弟弟", "爸爸", "父亲")
+_MALE = ("男主", "男一", "少年", "男孩", "青年", "先生", "哥哥", "弟弟", "爸爸", "父亲", "他")
 
 #: 直接出片、不要分镜门禁的说法
 SKIP_GATE_WORDS = ("直接出片", "不用确认", "不用看分镜", "直接渲", "别问了", "直接干")
@@ -270,6 +270,14 @@ CAST_JS = r"""
       if (hit) return hit;
     }
     return CAST[0];
+  }
+
+  // 多角色同框：同一镜可以按 key/名字各画一个角色（castFigure 可重复调用）
+  function castByKey(key) { return CAST.find(c => c.key === key) || null; }
+  function castByName(name) {
+    if (!name) return null;
+    return CAST.find(c => c.name === name)
+        || CAST.find(c => String(c.name || '').indexOf(String(name)) >= 0) || null;
   }
 
   function necktieProp(u, sw) {   // 胸前白领 + 藏青领带（角色有「领带/西装」词时）

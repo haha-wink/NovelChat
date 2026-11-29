@@ -1,0 +1,404 @@
+"""工作流环节执行器：每个环节先用管理员 LLM 出结构化产物，
+
+需要分工的环节（设计 / 分镜）先派给角色 Agent 出草案，再由管理员统筹成 JSON。
+
+设计原则：
+* 环节产物必须是**结构化 JSON**，后面的环节和最终渲染直接读它，不靠自由文本；
+* LLM 不可用时给确定性兜底（不阻塞流程，但会在 summary 里标注降级）；
+* 产物字段尽量少而稳，渲染层再按需扩展。
+
+本模块不依赖 FastAPI；线程里同步执行（manager 负责调度）。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+#: 环节产物字段说明（写进提示词，要求模型严格按这个结构输出）
+_SCHEMAS = {
+    "outline": """{
+  "world": "一句话：整片发生在哪、什么时间（如：小镇火车站，黄昏→夜）",
+  "background_lock": {
+    "set": "全片共享的背景名",
+    "invariant": ["始终不变的元素1", "元素2"],
+    "palette": "整片调色（如：冷蓝灰水彩）"
+  },
+  "cast": [{"name": "角色名", "role": "在片中的定位", "screen": "lead|co-lead|background", "motif": "和母题的关系"}],
+  "motif": "贯穿母题（例如：女主发间小花，从车窗→电视→锦鲤→星星）",
+  "emotional_arc": [{"act": "段落", "mood": "情绪"}],
+  "opening": "开场怎么演",
+  "ending": "结尾怎么演（首尾呼应）",
+  "constraints": ["必须满足的硬约束"],
+  "cannot_do": ["渲染器做不到、需要用户决定的点"]
+}""",
+    "design": """{
+  "style": "风格键（watercolor|ink|pixel|neon|film|noir|pastel|anime|sunset 之一）",
+  "palette": ["主色", "辅色", "点缀色"],
+  "sets": [{"name": "set 名", "description": "画什么", "shared": true}],
+  "cast": [{"name": "角色名", "look": {"hair": "发色/发型", "outfit": "服装", "color": "#RRGGBB"}, "props": ["道具"], "motif_carrier": "母题怎么挂在这个角色身上"}],
+  "notes": "给分镜/渲染的补充说明"
+}""",
+    "storyboard": """{
+  "rows": [
+    {
+      "t0": 0.0, "t1": 3.1,
+      "lyric": "这一句歌词（没有歌词就写画面段落名）",
+      "set": "用的背景 set 名",
+      "cast": ["角色名1", "角色名2"],
+      "blocking": "站位：谁在左/中/右、前景还是远景、朝哪边",
+      "event": "这一镜发生什么（可拍的具体事件）",
+      "camera": "镜头（景别/运动）",
+      "transition": "出镜转场",
+      "fx": "这一镜的特效（没有就留空）"
+    }
+  ]
+}""",
+    "sync": """{
+  "bpm": 154,
+  "beats_per_line": 8,
+  "duration": 24.0,
+  "timeline": [
+    {
+      "t0": 0.0, "t1": 3.1, "lyric": "歌词", "beats": 8,
+      "fx": [{"beat": 4, "kind": "tv_swap|koi_leap|star|flash|wipe|none", "params": {"from": "经理", "to": "锦鲤"}}]
+    }
+  ],
+  "notes": "时间轴说明（LRC 优先；没有 LRC 时按 BPM×拍数推算）"
+}""",
+}
+
+_STAGE_ROLE_TASKS = {
+    "outline": "帮管理员出这支 MV 的整体编排草案：世界观、背景怎么锁死、角色定位、母题、情绪线、首尾呼应。",
+    "design": "帮管理员出场景/角色/风格设计草案：场景 set、角色造型配色道具、整体风格与调色板。",
+    "storyboard": "帮管理员出你负责那几句的分镜草案：每句一行，写清 set、出镜角色与站位、画面事件、镜头、转场、特效。",
+    "sync": "帮管理员核对歌词与节拍：哪句对应哪一拍、哪个字/哪一拍该出特效（如「经理」变异成锦鲤、锦鲤跃出变星星）。",
+    "assembly": "",
+}
+
+#: 参与分工的环节（其余环节管理员直接做）
+_ROLE_STAGES = {"design": 2, "storyboard": 3}
+
+
+def _api_key() -> str:
+    try:
+        from core.config import get_settings
+
+        return str(get_settings().deepseek_api_key or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _llm_json(system: str, user: str, *, max_tokens: int = 2600) -> dict:
+    """同步调一次 DeepSeek 并解析 JSON；失败返回 {}（调用方走兜底）。"""
+    from openai import OpenAI
+
+    key = _api_key()
+    if not key:
+        return {}
+    try:
+        from core.config import get_settings
+
+        settings = get_settings()
+        client = OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=90)
+        response = client.chat.completions.create(
+            model=settings.deepseek_model,
+            messages=[
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            temperature=0.35,
+            max_tokens=max_tokens,
+            response_format={"type": "json_object"},
+        )
+        raw = (response.choices[0].message.content or "").strip()
+        return _parse_json(raw)
+    except Exception:  # noqa: BLE001 - 模型失败不能拖垮流程
+        logger.exception("工作流环节 LLM 调用失败")
+        return {}
+
+
+def _parse_json(raw: str) -> dict:
+    text = str(raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+    try:
+        payload = json.loads(text)
+    except Exception:  # noqa: BLE001
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return {}
+        try:
+            payload = json.loads(text[start:end + 1])
+        except Exception:  # noqa: BLE001
+            return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _members(flow: dict) -> list[dict]:
+    try:
+        from core import database as db
+
+        return db.list_shelf_members(str(flow.get("shelf_id") or "")) or []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _role_drafts(flow: dict, stage_key: str, limit: int = 2) -> list[str]:
+    """派给角色 Agent 出草案（ReAct 那一轮由角色自己跑）；失败返回空。"""
+    from agent import admin_agent
+
+    api_key = _api_key()
+    members = [m for m in _members(flow) if str(m.get("name") or "").strip()]
+    if not api_key or not members:
+        return []
+    task = _STAGE_ROLE_TASKS.get(stage_key) or ""
+    if not task:
+        return []
+    notes = f"用户需求：{str(flow.get('task') or '')[:800]}"
+    drafts: list[str] = []
+    for member in members[:limit]:
+        try:
+            draft = admin_agent._role_reply(  # noqa: SLF001 - 复用管理员同一套角色入口
+                api_key, member, task, notes, str(flow.get("conversation_id") or ""),
+            )
+            if draft:
+                drafts.append(f"{member.get('name')}：{draft[:500]}")
+        except Exception:  # noqa: BLE001
+            logger.exception("工作流：角色草案失败：%s", member.get("name"))
+    return drafts
+
+
+def _prior(flow: dict, current_index: int) -> str:
+    """前面已通过环节的产物摘要（给模型做上下文）。"""
+    chunks: list[str] = []
+    for stage in (flow.get("stages") or [])[:current_index]:
+        if str(stage.get("status") or "") not in ("approved", "done"):
+            continue
+        data = stage.get("data") or {}
+        chunks.append(
+            f"【{stage.get('title')}】{str(stage.get('summary') or '')[:400]}\n"
+            f"{json.dumps(data, ensure_ascii=False)[:1800]}"
+        )
+    return "\n\n".join(chunks)
+
+
+def _system_prompt() -> str:
+    return (
+        "你是 NovelChat 工作模式里的动画导演/统筹。用户要的是一支可渲染的 MV/短片。"
+        "你只输出严格 JSON，不要解释。做不到的部分要如实写进 cannot_do，不要编造能力。"
+        "整片要遵守「背景锁定」：全片共享同一个世界与背景元素，只换机位和角色调度。"
+        "角色设计要能被 p5 手绘角色卡（clawd 造型）渲染：每个角色给 name/配色/道具/母题载体。"
+    )
+
+
+def _task_context(flow: dict, stage_key: str, note: str) -> str:
+    stages = flow.get("stages") or []
+    index = next((i for i, s in enumerate(stages) if s.get("key") == stage_key), 0)
+    prior = _prior(flow, index)
+    drafts = _role_drafts(flow, stage_key) if stage_key in _ROLE_STAGES else []
+    parts = [f"用户需求：\n{str(flow.get('task') or '')[:2500]}"]
+    roster = [str(m.get("name") or "") for m in _members(flow) if str(m.get("name") or "").strip()]
+    if roster:
+        parts.append(
+            "群里的角色 Agent（角色名优先从这些真名里选，不要自己造「男主/女主」）："
+            + "、".join(roster[:12]))
+    if prior:
+        parts.append(f"已通过的环节：\n{prior}")
+    if drafts:
+        parts.append("角色 Agent 的草案（供你统筹，不一定全采用）：\n" + "\n".join(drafts))
+    if note:
+        parts.append(f"用户对上一版的修改意见（必须满足）：\n{note[:800]}")
+    return "\n\n".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# 兜底：LLM 不可用时也要能往下走
+# ---------------------------------------------------------------------------
+def _fallback(flow: dict, stage_key: str) -> dict:
+    task = str(flow.get("task") or "")
+    bpm = _bpm(task)
+    lyrics = _lines_from_task(task)
+    if stage_key == "outline":
+        return {
+            "world": "用户需求里的小镇车站（背景锁定：同一个月台/铁轨/天色）",
+            "background_lock": {"set": "小镇车站", "invariant": ["站台", "铁轨", "站牌", "夜色/天色"], "palette": "冷色水彩"},
+            "cast": [], "motif": "发间小花", "emotional_arc": [{"act": "全片", "mood": "克制的怀念"}],
+            "opening": "站台空镜/双主角同框", "ending": "同一列火车离站，首尾呼应",
+            "constraints": [], "cannot_do": [],
+        }
+    if stage_key == "design":
+        return {"style": "watercolor", "palette": ["#1F2550", "#3A4A78", "#E8AA38"],
+                "sets": [{"name": "小镇车站", "description": "站台/铁轨/站牌/水洼", "shared": True}],
+                "cast": [], "notes": "降级方案：未接模型，使用固定水彩风格"}
+    if stage_key == "storyboard":
+        rows = []
+        per = 3.117 if bpm else 3.0
+        for index, line in enumerate(lyrics or [""]):
+            rows.append({
+                "t0": round(index * per, 2), "t1": round((index + 1) * per, 2),
+                "lyric": line, "set": "小镇车站", "cast": [], "blocking": "",
+                "event": "按歌词内容演一个可拍场景", "camera": "中景", "transition": "切", "fx": "",
+            })
+        return {"rows": rows}
+    if stage_key == "sync":
+        per = 3.117 if bpm else 3.0
+        timeline = []
+        for index, line in enumerate(lyrics or [""]):
+            fx = []
+            if "经理" in line and "锦鲤" in task:
+                fx.append({"beat": 4, "kind": "tv_swap", "params": {"from": "经理", "to": "锦鲤"}})
+            if "星星" in line and "锦鲤" in task:
+                fx.append({"beat": 1, "kind": "koi_leap"})
+            timeline.append({"t0": round(index * per, 2), "t1": round((index + 1) * per, 2),
+                             "lyric": line, "beats": 8, "fx": fx})
+        return {"bpm": bpm, "beats_per_line": 8,
+                "duration": round(max(per * len(timeline), 6.0), 2),
+                "timeline": timeline, "notes": "降级方案：按 BPM/8 拍一句推算，没有 LRC"}
+    return {}
+
+
+def _bpm(text: str) -> float:
+    match = re.search(r"(\d{2,3})\s*(?:bpm|BPM|拍/分|每分钟)", str(text or ""))
+    return float(match.group(1)) if match else 0.0
+
+
+def _lines_from_task(text: str) -> list[str]:
+    """从需求里找引号里的歌词行（用户常把歌词贴成一行句）。"""
+    lines = re.findall(r"[「\"“]([^」\"”\n]{2,40})[」\"”]", str(text or ""))
+    return [line.strip() for line in lines if line.strip()][:40]
+
+
+# ---------------------------------------------------------------------------
+# 环节执行
+# ---------------------------------------------------------------------------
+def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
+    """执行一个环节，返回 ``{summary, data, degraded}``（不写库，manager 负责落盘）。"""
+    stages = flow.get("stages") or []
+    index = next((i for i, s in enumerate(stages) if s.get("key") == stage_key), -1)
+    if index < 0:
+        return {"summary": f"未知环节 {stage_key}", "data": {}, "degraded": True}
+
+    if stage_key == "assembly":
+        return _assemble(flow)
+
+    schema = _SCHEMAS.get(stage_key)
+    if not schema:
+        return {"summary": f"{stage_key} 暂无执行器", "data": {}, "degraded": True}
+
+    user_prompt = (
+        f"{_task_context(flow, stage_key, note)}\n\n"
+        f"请完成「{stages[index].get('title')}」这个环节：{stages[index].get('goal')}\n\n"
+        f"严格按这个 JSON 结构输出（字段名不要改）：\n{schema}"
+    )
+    payload = _llm_json(_system_prompt(), user_prompt)
+    degraded = not bool(payload)
+    if degraded:
+        payload = _fallback(flow, stage_key)
+    summary = _summarize(stage_key, payload)
+    return {"summary": summary, "data": payload, "degraded": degraded}
+
+
+def _summarize(stage_key: str, data: dict) -> str:
+    if stage_key == "outline":
+        return (f"世界：{data.get('world') or '—'}；背景锁："
+                f"{(data.get('background_lock') or {}).get('set') or '—'}；"
+                f"角色 {len(data.get('cast') or [])} 个；母题：{data.get('motif') or '—'}")
+    if stage_key == "design":
+        return (f"风格：{data.get('style') or '—'}；场景 {len(data.get('sets') or [])} 个；"
+                f"角色造型 {len(data.get('cast') or [])} 个")
+    if stage_key == "storyboard":
+        rows = data.get("rows") or []
+        return f"分镜 {len(rows)} 行" + (f"；首句：{rows[0].get('lyric') or ''}" if rows else "")
+    if stage_key == "sync":
+        timeline = data.get("timeline") or []
+        fx = sum(len(item.get("fx") or []) for item in timeline)
+        return (f"时间轴 {len(timeline)} 句，BPM {data.get('bpm') or '—'}，"
+                f"逐句特效 {fx} 处，片长 {data.get('duration') or '—'}s")
+    return ""
+
+
+def _assemble(flow: dict) -> dict:
+    """汇总拼接：把通过的环节转成渲染任务（spec），交给 animation 引擎。"""
+    from skills.work.animation import engine as animation_engine
+
+    spec = build_spec(flow)
+    if not spec.get("storyboard", {}).get("rows"):
+        return {"summary": "分镜是空的，没法出片", "data": {}, "degraded": True}
+
+    bpm = float((spec.get("sync") or {}).get("bpm") or 0) or 0.0
+    duration = float((spec.get("sync") or {}).get("duration") or 0)
+    style = str((spec.get("design") or {}).get("style") or "watercolor")
+    task = str(flow.get("task") or "")
+    job = animation_engine.create_job(
+        task[:600],
+        style=style,
+        quality="fast",
+        conversation_id=str(flow.get("conversation_id") or ""),
+        shelf_id=str(flow.get("shelf_id") or ""),
+        renderer="story",
+        bpm=bpm,
+        duration=duration,
+        spec=spec,
+    )
+    job_id = str(job.get("id") or "")
+    return {
+        "summary": (f"已开始渲染成片（任务 {job_id}），分镜 {len(spec['storyboard']['rows'])} 行、"
+                    f"片长 {duration or '—'}s、风格 {style}。任务栏可以看试片/进度。"),
+        "data": {"job_id": job_id, "duration": duration, "style": style},
+        "degraded": False,
+    }
+
+
+def build_spec(flow: dict) -> dict:
+    """工作流已通过环节 → 渲染 spec（engine.create_job(spec=...) 用）。"""
+    approved = {
+        str(stage.get("key")): stage.get("data") or {}
+        for stage in (flow.get("stages") or [])
+        if str(stage.get("status") or "") in ("approved", "done", "awaiting_review")
+    }
+    outline = approved.get("outline") or {}
+    design = approved.get("design") or {}
+    storyboard = approved.get("storyboard") or {}
+    sync = approved.get("sync") or {}
+
+    # 角色：把设计阶段/大纲里的名字对上书架角色卡；对不上就交给引擎按 prompt 选
+    cast_names = [
+        str(item.get("name") or "")
+        for item in (design.get("cast") or outline.get("cast") or [])
+        if isinstance(item, dict) and str(item.get("name") or "").strip()
+    ]
+    rows = []
+    timeline = sync.get("timeline") or []
+    for index, row in enumerate(storyboard.get("rows") or []):
+        item = dict(row)
+        if not item.get("lyric") and index < len(timeline):
+            item["lyric"] = str(timeline[index].get("lyric") or "")
+        if index < len(timeline):
+            item["t0"] = float(timeline[index].get("t0") or item.get("t0") or 0)
+            item["t1"] = float(timeline[index].get("t1") or item.get("t1") or 0)
+        item.setdefault("set", (outline.get("background_lock") or {}).get("set") or "")
+        item.setdefault("cast", [])
+        rows.append(item)
+    return {
+        "world": outline.get("world") or "",
+        "background_lock": outline.get("background_lock") or {},
+        "motif": outline.get("motif") or "",
+        "cast_names": cast_names,
+        "design_cast": design.get("cast") or [],
+        "sets": design.get("sets") or [],
+        "style": design.get("style") or "watercolor",
+        "storyboard": {"rows": rows},
+        "sync": sync,
+        "duration": float(sync.get("duration") or 0),
+    }
+
+
+__all__ = ["build_spec", "run_stage", "stage_goal", "stage_title"]

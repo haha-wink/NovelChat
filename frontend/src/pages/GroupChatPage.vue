@@ -70,6 +70,8 @@
         </div>
       </div>
 
+      <WorkflowPanel v-if="mode === 'work'" />
+
       <div class="chat-container" ref="groupContainer">
         <div class="chat-messages">
           <div v-if="group.messages.length === 0" class="intro">
@@ -397,6 +399,7 @@
 import { computed, onMounted, ref } from 'vue'
 
 import AnimationCard from '../components/AnimationCard.vue'
+import WorkflowPanel from '../components/WorkflowPanel.vue'
 import { useApp } from '../stores/app.js'
 
 // 一次拿全部应用状态与动作；模板里直接写名字

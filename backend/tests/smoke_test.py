@@ -3016,6 +3016,198 @@ def scene_author_checks() -> None:
               gen.read_text(encoding="utf-8")[:60] if gen.is_file() else "missing")
 
 
+def workflow_checks() -> None:
+    """工作流：拆环节 → 逐环节审核 → 通过推进 / 驳回重跑 / 跳回 → 串联出片。"""
+    import skills.work.animation.engine as animation_engine
+    import skills.work.animation.cast as cast_mod
+    import skills.work.animation.scene_author as author_mod
+    from services.workflow import executor, manager, stages
+
+    # 审核指令解析
+    check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
+    check("工作流：认「驳回 + 意见」",
+          manager.parse_review_command("驳回：车站要下雨")["decision"] == "reject")
+    check("工作流：认「跳回」",
+          manager.parse_review_command("跳回分镜").get("jump_to") == "storyboard")
+    check("工作流：MV 需求才走工作流",
+          manager.looks_like_mv("做一支小镇车站的 MV") and not manager.looks_like_mv("今天好累"))
+
+    fixed = {
+        "outline": {
+            "world": "小镇车站", "background_lock": {"set": "车站", "invariant": ["站台"], "palette": "冷蓝"},
+            "cast": [{"name": "林晚", "role": "女主", "screen": "lead", "motif": "小花"},
+                     {"name": "沈砚", "role": "男主", "screen": "co-lead", "motif": "行李箱"}],
+            "motif": "发间小花", "emotional_arc": [{"act": "全片", "mood": "克制"}],
+            "opening": "双主角同框", "ending": "火车离站", "constraints": [], "cannot_do": [],
+        },
+        "design": {
+            "style": "watercolor", "palette": ["#1F2550"], "sets": [{"name": "车站", "shared": True}],
+            "cast": [{"name": "林晚", "look": {"outfit": "白裙"}}, {"name": "沈砚", "look": {"outfit": "黑风衣"}}],
+            "notes": "",
+        },
+        "storyboard": {"rows": [
+            {"t0": 0, "t1": 3, "lyric": "第一句", "set": "车站", "cast": ["林晚"],
+             "blocking": "中景", "event": "站台", "camera": "中景", "transition": "切", "fx": ""},
+            {"t0": 3, "t1": 6, "lyric": "第二句", "set": "车站", "cast": ["林晚", "沈砚"],
+             "blocking": "左右错开", "event": "两人同框", "camera": "全景", "transition": "擦除", "fx": "flash"},
+        ]},
+        "sync": {"bpm": 154, "beats_per_line": 8, "duration": 6.0, "timeline": [
+            {"t0": 0, "t1": 3, "lyric": "第一句", "beats": 8, "fx": []},
+            {"t0": 3, "t1": 6, "lyric": "第二句", "beats": 8,
+             "fx": [{"beat": 4, "kind": "tv_swap", "params": {"from": "经理", "to": "锦鲤"}}]},
+        ]},
+    }
+
+    def fake_run(flow, stage_key, note=""):
+        if stage_key == "assembly":
+            return {"summary": "已开始渲染", "data": {"job_id": "anim_fake", "duration": 6.0},
+                    "degraded": False}
+        return {"summary": f"{stage_key} 完成" + (f"（按意见：{note}）" if note else ""),
+                "data": fixed[stage_key], "degraded": False}
+
+    original_run = executor.run_stage
+    original_advance = manager._advance_async
+    executor.run_stage = fake_run
+    manager._advance_async = lambda flow_id, stage_key, note="": manager._run_and_save(
+        flow_id, stage_key, note=note)
+    flow_id = ""
+    try:
+        flow = manager.start(conversation_id="conv_wf_test", shelf_id="", user_id="u",
+                             text="做一支小镇车站的 MV，154 BPM，两个主角同框")
+        flow_id = flow["id"]
+        check("工作流：创建后第一个环节等审核",
+              flow["stages"][0]["status"] == "awaiting_review", flow["stages"][0]["status"])
+        check("工作流：环节顺序固定",
+              [s["key"] for s in flow["stages"]] == list(stages.MV_STAGES),
+              str([s["key"] for s in flow["stages"]]))
+        view = manager.public(flow)
+        check("工作流：面板能看到待审核环节",
+              bool(view) and any(s["status"] == "awaiting_review" for s in view["stages"]))
+
+        result = manager.review(flow_id, decision="approve")
+        check("工作流：通过后自动进下一环节",
+              result.get("ok") and result.get("next") == "design", str(result)[:100])
+        flow = manager.get(flow_id)
+        check("工作流：设计环节在等审核", flow["stages"][1]["status"] == "awaiting_review")
+
+        manager.review(flow_id, decision="reject", note="角色要同框")
+        flow = manager.get(flow_id)
+        design = flow["stages"][1]
+        check("工作流：驳回后重跑并记录意见",
+              design["status"] == "awaiting_review" and design["attempts"] >= 2
+              and design["review"].get("note") == "角色要同框",
+              f"{design['status']}/{design['attempts']}/{design['review']}")
+
+        # 继续通过到汇总（设计→分镜→串联→汇总，全部通过后流程完成）
+        for _ in range(8):
+            flow = manager.get(flow_id)
+            if flow["status"] == "done":
+                break
+            current = flow["stages"][flow["current"]]
+            if current["status"] != "awaiting_review":
+                break
+            manager.review(flow_id, decision="approve")
+        flow = manager.get(flow_id)
+        check("工作流：全部环节通过后流程完成", flow["status"] == "done", flow["status"])
+
+        # 跳回：从已通过的流程里跳回分镜重做
+        flow2 = manager.start(conversation_id="conv_wf_test2", shelf_id="", user_id="u",
+                              text="做一支车站 MV，154 BPM")
+        jump = manager.review(flow2["id"], decision="reject", jump_to="storyboard", note="重做分镜")
+        flow2 = manager.get(flow2["id"])
+        check("工作流：跳回指定环节重做",
+              jump.get("ok") and flow2["current"] == 2
+              and flow2["stages"][2]["status"] == "awaiting_review",
+              f"{flow2['current']}/{flow2['stages'][2]['status']}")
+        manager.cancel(flow2["id"])
+
+        # spec：已通过环节 → 渲染 spec → 分镜行带角色/特效
+        spec = executor.build_spec(manager.get(flow_id))
+        rows = spec["storyboard"]["rows"]
+        check("spec：分镜行带同框角色与特效",
+              rows and rows[1]["cast"] == ["林晚", "沈砚"]
+              and rows[1]["fx"] == "flash", str(rows[1])[:120])
+        check("spec：角色与背景锁带进渲染",
+              "林晚" in spec["cast_names"]
+              and spec["background_lock"].get("set") == "车站", str(spec)[:120])
+
+        cast_cards = [{"name": "林晚", "gender": "f"}, {"name": "沈砚", "gender": "m"}]
+        board = animation_engine._board_from_spec(
+            spec, {"prompt": "车站 MV", "style": "watercolor"}, cast_cards)
+        check("spec：转成分镜 dict（角色描述映射到角色卡真名）",
+              len(board["rows"]) == 2 and board["rows"][1]["cast"] == ["林晚", "沈砚"],
+              str(board["rows"])[:120])
+    finally:
+        executor.run_stage = original_run
+        manager._advance_async = original_advance
+        if flow_id:
+            dbmod.delete_work_flow(flow_id)
+        for leftover in dbmod.list_work_flows("conv_wf_test2"):
+            dbmod.delete_work_flow(leftover["id"])
+
+    # 群聊入口：工作模式的 MV 需求走工作流，且同一条消息重放不会重复跑
+    from agent import group_graph
+
+    fake_flow = {
+        "id": "wf_prepare_test", "kind": "mv", "title": "车站 MV", "task": "帮我做一支车站 MV",
+        "status": "awaiting_review", "current": 0, "created_at": "", "updated_at": "",
+        "stages": [{"key": "outline", "title": "整体编排", "status": "awaiting_review",
+                    "summary": "世界：车站", "data": {"world": "车站"}, "attempts": 1,
+                    "review": {"decision": "", "note": "", "at": ""}}],
+    }
+    original_start = manager.start
+    original_active = manager.active
+    original_handle = manager.handle_chat_command
+    events: list[dict] = []
+    original_emit = group_graph._emit
+    try:
+        manager.start = lambda **kwargs: manager.get("wf_prepare_test") or {
+            **fake_flow, "id": "wf_prepare_test"}
+        manager.active = lambda conversation_id: None
+        manager.handle_chat_command = lambda *args, **kwargs: None
+        group_graph._emit = events.append
+        state = {
+            "shelf_id": "", "text": "帮我做一支车站 MV，154 BPM",
+            "members": [{"character_id": "char_wf", "name": "芬格尔", "personality": [], "state": "online"}], "conversation_id": "conv_wf_prepare", "mode": "work",
+            "api_key": "k", "user_id": "u",
+        }
+        prepared = asyncio.run(group_graph.prepare_node(state))
+        kinds = [event["type"] for event in events]
+        check("工作流：MV 需求在群聊入口走工作流",
+              "workflow" in kinds and kinds.count("admin_done") == 1 and prepared.get("finished"),
+              str(kinds))
+        events.clear()
+        manager.active = lambda conversation_id: fake_flow
+        asyncio.run(group_graph.prepare_node(state))
+        check("工作流：同一条消息重放不重复发汇总",
+              [event["type"] for event in events].count("admin_done") == 0, str(events)[:100])
+    finally:
+        manager.start = original_start
+        manager.active = original_active
+        manager.handle_chat_command = original_handle
+        group_graph._emit = original_emit
+
+    # 多角色校验：分镜写了 2 人，镜头只画 1 个 → 必须报错
+    chunk = """(function(){
+      window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};
+      window.__SCENE_SHOTS["s0"] = function (t, lt, dur) {
+        paint(rectPts(-200, -200, W + 400, H + 400), { wash: PAL.night, ink: null });
+        const a = castByName('林晚');
+        if (a) castFigure(a, W * .4, H * .8, H * .028, {});
+      };
+    })();"""
+    problems = author_mod._validate_chunk(
+        chunk, [{"name": "林晚", "look": {"col": "#fff"}}], ["s0"],
+        rows=[(0, {"cast": ["林晚", "沈砚"]})],
+    )
+    check("多角色：少画一个角色会被校验拦住",
+          any("要画 2 个角色" in item for item in problems), str(problems)[:160])
+
+    # castByName 在角色卡里
+    check("多角色：角色卡提供 castByName/castByKey",
+          "castByName" in cast_mod.CAST_JS and "castByKey" in cast_mod.CAST_JS)
+
+
 def style_catalog_checks() -> None:
     """风格目录：认词 → 键；config 写风格；generated.js 带 STYLE_PACK。"""
     import pathlib as _pathlib
@@ -7605,7 +7797,7 @@ def admin_agent_checks() -> None:
         admin_agent.run = fake_admin
         try:
             state = {
-                "shelf_id": "shelf-admin", "text": "帮我做个水彩 MV",
+                "shelf_id": "shelf-admin", "text": "帮我整理这周要做的三件事",
                 "members": members, "conversation_id": conv_id,
                 "mode": "work", "api_key": "k", "user_id": "u1",
             }
@@ -7942,6 +8134,7 @@ def main() -> int:
     style_catalog_checks()
     story_mv_checks()
     cast_checks()
+    workflow_checks()
     scene_author_checks()
     task_cleanup_checks()
     asyncio.run(asset_upload_checks())
