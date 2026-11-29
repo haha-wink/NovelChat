@@ -25,6 +25,43 @@ logger = logging.getLogger(__name__)
 _MAX_ITEMS = 8
 _FONT = "'Microsoft YaHei','PingFang SC','Noto Sans CJK SC',sans-serif"
 
+#: 应该产出「图/视频/动画」的环节：只有这些才生成预览图
+_VISUAL_WORDS = (
+    "分镜", "关键帧", "画面", "动画", "动效", "特效", "镜头", "概念图", "预览图",
+    "角色", "人设", "角色卡", "场景", "风格", "设计", "概念", "配色", "造型",
+    # 视频/成片类节点：能给出分镜/关键帧就先给动画分镜预览
+    "渲染", "合成", "对拍", "输出", "成片", "视频",
+)
+
+#: 纯数据/流程/文案环节：即使带着 rows/cast 也不生成预览
+_DATA_ONLY_WORDS = (
+    "整体编排", "编排", "大纲", "歌词", "节拍", "时间轴", "串联", "拆分", "整合",
+    "校验", "交付", "汇总", "拼接", "素材", "音频", "文案", "审核", "对齐",
+)
+
+
+def wants_visual_preview(title: str) -> bool:
+    """这个环节是不是「应该产出图片/视频/动画」的节点。"""
+    text = str(title or "")
+    if not text:
+        return False
+    if any(word in text for word in _DATA_ONLY_WORDS):
+        return False
+    return any(word in text for word in _VISUAL_WORDS)
+
+
+def _sheet_for(title: str, data: dict) -> str:
+    """按环节标题选预览类型：设计类→设计稿；分镜/关键帧类→胶片条。"""
+    text = str(title or "")
+    board_words = ("分镜", "关键帧", "画面", "动画", "动效", "特效", "镜头", "预览图",
+                   "渲染", "合成", "对拍", "输出", "成片", "视频")
+    design_words = ("角色", "人设", "角色卡", "场景", "风格", "设计", "概念", "配色", "造型")
+    if any(word in text for word in board_words) and not any(word in text for word in design_words):
+        return "board"
+    if any(word in text for word in design_words):
+        return "design"
+    return "board" if (data.get("rows") or data.get("shots") or data.get("keyframes")) else "design"
+
 
 def _folder(flow_id: str) -> Path:
     safe = re.sub(r"[^0-9a-zA-Z_-]", "", flow_id or "") or "unknown"
@@ -149,66 +186,44 @@ def _storyboard_sheet(flow_id: str, title: str, rows: list[dict]) -> Optional[di
     return {"kind": "image", "label": f"{title}（分镜/关键帧）", "name": name}
 
 
-def _timeline_sheet(flow_id: str, title: str, data: dict) -> Optional[dict]:
-    timeline = [item for item in (data.get("timeline") or []) if isinstance(item, dict)][: _MAX_ITEMS]
-    if not timeline:
-        return None
-    width = 1180
-    row_h = 46
-    height = 96 + len(timeline) * row_h + 20
-    parts: list[str] = []
-    start = min(float(item.get("t0") or 0) for item in timeline)
-    end = max(float(item.get("t1") or (item.get("t0") or 0) + 1) for item in timeline)
-    span = max(0.1, end - start)
-    x0, x1 = 150, width - 40
-    for index, item in enumerate(timeline):
-        t0 = float(item.get("t0") or 0)
-        t1 = float(item.get("t1") or t0 + 1)
-        left = x0 + (t0 - start) / span * (x1 - x0)
-        right = x0 + (t1 - start) / span * (x1 - x0)
-        y = 72 + index * row_h
-        fx = item.get("fx") or []
-        fx_kinds = "、".join(str(entry.get("kind")) for entry in fx if isinstance(entry, dict))
-        color = _color(str(item.get("lyric") or index))
-        parts.append(
-            f'<text x="24" y="{y + 18}" fill="#c9d2e6" font-size="12">'
-            f"{_text(item.get('lyric') or f'第{index + 1}句')}</text>"
-            f'<rect x="{left:.1f}" y="{y}" rx="8" width="{max(6, right - left):.1f}" height="24" '
-            f'fill="{color}" opacity="0.85"/>'
-            f'<text x="150" y="{y + 40}" fill="#8a93a8" font-size="10">'
-            f"{_text(fx_kinds or '')}</text>"
-        )
-    svg = _svg(width, height, "".join(parts), f"{title} · 时间轴/节拍预览")
-    name = f"{flow_id}_{title}_timeline.svg"
-    _folder(flow_id).joinpath(name).write_text(svg, encoding="utf-8")
-    return {"kind": "image", "label": f"{title}（时间轴）", "name": name}
-
-
 def render_stage_preview(flow_id: str, stage_key: str, title: str, data: dict) -> list[dict]:
-    """按环节产物生成预览图；没有可画的就返回空列表。"""
+    """只给「该产出图片/视频/动画」的环节生成预览图；其余环节返回空。"""
     if not isinstance(data, dict) or not data:
+        return []
+    if not wants_visual_preview(title):
         return []
     safe_key = re.sub(r"[^0-9a-zA-Z_-]", "", stage_key or "stage")
     label = str(title or safe_key)[:20]
     artifacts: list[dict] = []
     try:
         rows = data.get("rows") or data.get("shots") or data.get("keyframes")
-        if isinstance(rows, list) and rows:
+        design_data = data.get("cast") or data.get("characters") or data.get("sets")
+        kind = _sheet_for(title, data)
+        if kind == "board" and isinstance(rows, list) and rows:
             sheet = _storyboard_sheet(flow_id, label, rows)
             if sheet:
-                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_board.svg"})
-                # 用 stage_key 命名一份，避免同名覆盖
-                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_board.svg")
-        if isinstance(data.get("timeline"), list) and data["timeline"]:
-            sheet = _timeline_sheet(flow_id, label, data)
-            if sheet:
-                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_timeline.svg")
-                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_timeline.svg"})
-        if not artifacts:
+                target = f"{flow_id}_{safe_key}_board.svg"
+                _rename(flow_id, sheet["name"], target)
+                artifacts.append({**sheet, "name": target})
+        if not artifacts and kind == "design":
             sheet = _design_sheet(flow_id, label, data)
             if sheet:
-                _rename(flow_id, sheet["name"], f"{flow_id}_{safe_key}_design.svg")
-                artifacts.append({**sheet, "name": f"{flow_id}_{safe_key}_design.svg"})
+                target = f"{flow_id}_{safe_key}_design.svg"
+                _rename(flow_id, sheet["name"], target)
+                artifacts.append({**sheet, "name": target})
+        # 走错类型时兜底：设计类没有 cast/sets 但给了分镜行，反之亦然
+        if not artifacts and isinstance(rows, list) and rows:
+            sheet = _storyboard_sheet(flow_id, label, rows)
+            if sheet:
+                target = f"{flow_id}_{safe_key}_board.svg"
+                _rename(flow_id, sheet["name"], target)
+                artifacts.append({**sheet, "name": target})
+        if not artifacts and design_data:
+            sheet = _design_sheet(flow_id, label, data)
+            if sheet:
+                target = f"{flow_id}_{safe_key}_design.svg"
+                _rename(flow_id, sheet["name"], target)
+                artifacts.append({**sheet, "name": target})
     except Exception:  # noqa: BLE001 - 预览生成失败不能影响环节
         logger.exception("工作流预览生成失败：%s/%s", flow_id, stage_key)
         return []

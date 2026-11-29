@@ -3462,11 +3462,23 @@ def workflow_artifact_checks() -> None:
                  {"name": "沈砚", "role": "男主", "look": {"col": "#8FB2D8"}}],
     })
     check("预览：角色/场景环节生成设计稿预览", bool(design), str(design)[:100])
-    timeline = artifacts.render_stage_preview("wf_smoke_art", "step3", "歌词串联", {
+    timeline = artifacts.render_stage_preview("wf_smoke_art", "step3", "歌词节拍串联", {
         "timeline": [{"t0": 0, "t1": 3, "lyric": "第一句", "fx": [{"kind": "tv_swap"}]},
                      {"t0": 3, "t1": 6, "lyric": "第二句", "fx": [{"kind": "star"}]}],
     })
-    check("预览：时间轴环节生成节拍预览", bool(timeline), str(timeline)[:100])
+    check("预览：纯歌词/节拍环节不生成预览图", not timeline, str(timeline)[:100])
+    outline = artifacts.render_stage_preview("wf_smoke_art", "outline", "整体编排", {
+        "world": "车站", "cast": [{"name": "林晚"}], "rows": [{"t0": 0, "lyric": "x"}],
+    })
+    check("预览：整体编排等文字环节不生成预览图", not outline, str(outline)[:100])
+    check("预览：关键帧类节点判定为需要预览",
+          artifacts.wants_visual_preview("关键帧与动态预览")
+          and artifacts.wants_visual_preview("角色卡与场景锁定")
+          and artifacts.wants_visual_preview("渲染与合成")
+          and not artifacts.wants_visual_preview("校验与交付")
+          and not artifacts.wants_visual_preview("歌词拆分与分镜整合"),
+          str([artifacts.wants_visual_preview(t) for t in
+               ("关键帧与动态预览", "角色卡与场景锁定", "校验与交付")]))
 
     view = manager.public({
         "id": "wf_smoke_art", "kind": "mv", "title": "t", "task": "t", "status": "running",
@@ -3494,8 +3506,7 @@ def workflow_artifact_checks() -> None:
     finally:
         executor._llm_json = original_llm
         executor._LAST_ERROR = original_error
-        for name in ("wf_smoke_art_step2_board.svg", "wf_smoke_art_step1_design.svg",
-                     "wf_smoke_art_step3_timeline.svg"):
+        for name in ("wf_smoke_art_step2_board.svg", "wf_smoke_art_step1_design.svg"):
             target = artifacts.artifact_file("wf_smoke_art", name)
             if target:
                 target.unlink(missing_ok=True)
