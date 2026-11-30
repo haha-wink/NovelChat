@@ -64,8 +64,21 @@ def get(flow_id: str) -> Optional[dict]:
 
 
 def active(conversation_id: str) -> Optional[dict]:
-    """当前对话里还没结束的工作流。"""
+    """当前对话里还没结束的工作流。
+
+    语义是「还能继续推进的流程」：``done/cancelled/failed`` 都不算——群聊图用
+    它判断要不要新开一条，failed 的流程别卡住对话（用户可以直接再说一句重来）。
+    """
     return db.latest_work_flow(conversation_id, active_only=True)
+
+
+def current(conversation_id: str) -> Optional[dict]:
+    """当前对话里正在展示的工作流（审核面板用）。
+
+    和 ``active`` 的区别：failed 的流程也算——最后一步失败时面板/任务栏要
+    留在原地让用户看到失败原因，而不是整个消失。
+    """
+    return db.latest_work_flow(conversation_id, active_only=False)
 
 
 def latest(conversation_id: str) -> Optional[dict]:

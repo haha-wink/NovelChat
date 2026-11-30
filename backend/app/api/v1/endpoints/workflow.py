@@ -19,11 +19,15 @@ router = APIRouter()
 
 @router.get("/workflow/current")
 async def workflow_current(conversation_id: str = "", full: int = 0) -> dict:
-    """当前对话里未结束的工作流（前端审核面板轮询）。"""
+    """当前对话里展示中的工作流（前端审核面板轮询）。
+
+    用 ``manager.current`` 而不是 ``active``：最后一步失败（failed）的流程也要
+    显示出来，面板的任务/进度才不会在执行最后一步时消失。
+    """
     from services.workflow import manager
 
     flow = await anyio.to_thread.run_sync(
-        functools.partial(manager.active, conversation_id)
+        functools.partial(manager.current, conversation_id)
     )
     return {"flow": manager.public(flow, full=bool(full))}
 

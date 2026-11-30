@@ -3219,6 +3219,26 @@ def workflow_checks() -> None:
         blocked = manager.review(flow_id, decision="reject", jump_to="outline")
         check("工作流：完成后不能再回退", not blocked.get("ok"), str(blocked)[:80])
 
+        # 面板用 current()：最后一步失败（failed）的流程也要能显示，不整个消失
+        fail_flow = manager.get(flow_id)
+        for item in fail_flow["stages"]:
+            item["status"] = "approved"
+        fail_flow["stages"][-1] = {
+            "key": "assembly", "title": "汇总拼接", "status": "failed",
+            "summary": "环节执行失败：0", "attempts": 1, "review": {},
+            "data": {},
+        }
+        fail_flow["status"] = "failed"
+        dbmod.update_work_flow(flow_id, stages=fail_flow["stages"], status="failed")
+        check("工作流：failed 流程对面板 current() 可见",
+              (manager.current("conv_wf_test") or {}).get("id") == flow_id
+              and manager.active("conv_wf_test") is None,
+              f"current={manager.current('conv_wf_test') and manager.current('conv_wf_test').get('id')}"
+              f" active={manager.active('conv_wf_test') and manager.active('conv_wf_test').get('id')}")
+        # 还原成原状态（done，reopen 检查只认 done），别影响后面的检查
+        dbmod.update_work_flow(flow_id, stages=(manager.get(flow_id))["stages"],
+                               status="done")
+
         # 跳回：从已通过的流程里跳回分镜重做
         flow2 = manager.start(conversation_id="conv_wf_test2", shelf_id="", user_id="u",
                               text="做一支车站 MV，154 BPM")
@@ -3518,6 +3538,37 @@ def dynamic_stage_checks() -> None:
               and custom_spec["sync"].get("bpm") == 154
               and custom_spec.get("style") == "watercolor",
               str(custom_spec)[:140])
+
+        # 回归：step5 的 timeline 存成元信息 dict（bpm/秒数），不是逐句列表——
+        # 曾经让 build_spec 按 timeline[index] 取值崩 KeyError，最后一步失败、面板消失
+        dict_tl_flow = dict(custom_flow)
+        dict_tl_flow["stages"] = [dict(s) for s in custom_flow["stages"]]
+        dict_tl_flow["stages"][3]["data"] = {
+            "bpm": 154, "beats_per_line": 8, "seconds_per_line": 3.12,
+            "total_lines": 8, "total_duration": 24.96,
+            "timeline": {"bpm": 154, "beats_per_line": 8, "seconds_per_line": 3.12,
+                         "total_lines": 8, "total_duration": 24.96, "alignment_note": "x"},
+        }
+        dict_spec = executor.build_spec(dict_tl_flow)
+        check("环节：timeline 是元信息 dict 时汇总不再崩",
+              len(dict_spec["storyboard"]["rows"]) == 1,
+              str(dict_spec)[:140])
+        check("环节：时长兜底取 total_duration/末行 t1",
+              abs(dict_spec["duration"] - 24.96) < 0.01,
+              f"{dict_spec['duration']}")
+
+        tl_flow = dict(custom_flow)
+        tl_flow["stages"] = [dict(s) for s in custom_flow["stages"]]
+        tl_flow["stages"][3]["data"] = {
+            "bpm": 154, "duration": 0,
+            "timeline": [{"t0": 0, "t1": 3, "lyric": "第一句", "beats": 8, "fx": []},
+                         {"t0": 3, "t1": 6, "lyric": "第二句", "beats": 8, "fx": []}],
+        }
+        tl_dict_spec = executor.build_spec(tl_flow)
+        check("环节：逐句 timeline 列表正常覆盖分镜行",
+              tl_dict_spec["storyboard"]["rows"][0].get("lyric") == "第一句"
+              and abs(tl_dict_spec["storyboard"]["rows"][0].get("t0", 0)) < 0.01,
+              str(tl_dict_spec["storyboard"]["rows"])[:140])
     finally:
         executor.run_stage = original_run
         manager._advance_async = original_advance

@@ -471,9 +471,11 @@ def _summarize(stage_key: str, data: dict) -> str:
         return f"分镜 {len(rows)} 行" + (f"；首句：{rows[0].get('lyric') or ''}" if rows else "")
     if stage_key == "sync":
         timeline = data.get("timeline") or []
-        fx = sum(len(item.get("fx") or []) for item in timeline)
-        return (f"时间轴 {len(timeline)} 句，BPM {data.get('bpm') or '—'}，"
-                f"逐句特效 {fx} 处，片长 {data.get('duration') or '—'}s")
+        rows = timeline if isinstance(timeline, list) else []
+        fx = sum(len(item.get("fx") or []) for item in rows)
+        meta = timeline if isinstance(timeline, dict) else {}
+        return (f"时间轴 {len(rows)} 句，BPM {data.get('bpm') or meta.get('bpm') or '—'}，"
+                f"逐句特效 {fx} 处，片长 {data.get('duration') or meta.get('total_duration') or '—'}s")
     return ""
 
 
@@ -543,10 +545,17 @@ def _assemble(flow: dict) -> dict:
 
 
 def _rows_from_timeline(sync: dict) -> list[dict]:
-    """没有分镜环节时，用时间轴切出逐句分镜（保证自定义环节也能出片）。"""
+    """没有分镜环节时，用时间轴切出逐句分镜（保证自定义环节也能出片）。
+
+    只认**逐句列表**（每项是带 t0/t1/lyric 的 dict）；「歌词节拍串联」环节把
+    timeline 存成元信息字典（bpm/秒数）时返回空，让调用方按普通情况处理。
+    """
+    raw = sync.get("timeline") or []
+    if not (isinstance(raw, list) and raw and all(isinstance(item, dict) for item in raw)):
+        return []
     rows: list[dict] = []
     background = ""
-    for index, item in enumerate(sync.get("timeline") or []):
+    for index, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
         t0 = float(item.get("t0") or 0)
@@ -599,17 +608,39 @@ def build_spec(flow: dict) -> dict:
         if isinstance(item, dict) and str(item.get("name") or "").strip()
     ]
     rows = []
+    # 「歌词节拍串联」可能把 timeline 存成元信息字典（bpm/秒数），不是逐句列表；
+    # 只有真正的逐句列表（每项是 dict、带 t0/t1）才拿来覆盖分镜行的时间/歌词
     timeline = sync.get("timeline") or []
+    timeline_rows = (
+        timeline
+        if isinstance(timeline, list) and all(isinstance(item, dict) for item in timeline)
+        else []
+    )
     for index, row in enumerate(storyboard.get("rows") or []):
         item = dict(row)
-        if not item.get("lyric") and index < len(timeline):
-            item["lyric"] = str(timeline[index].get("lyric") or "")
-        if index < len(timeline):
-            item["t0"] = float(timeline[index].get("t0") or item.get("t0") or 0)
-            item["t1"] = float(timeline[index].get("t1") or item.get("t1") or 0)
+        tl_item = timeline_rows[index] if index < len(timeline_rows) else None
+        if tl_item:
+            if not item.get("lyric"):
+                item["lyric"] = str(tl_item.get("lyric") or "")
+            item["t0"] = float(tl_item.get("t0") or item.get("t0") or 0)
+            item["t1"] = float(tl_item.get("t1") or item.get("t1") or 0)
         item.setdefault("set", (outline.get("background_lock") or {}).get("set") or "")
         item.setdefault("cast", [])
         rows.append(item)
+    # 时长与 BPM：环节数据里的 duration/bpm → 时间轴元信息 dict 里的
+    # total_duration/bpm → 最后一行分镜的 t1。同步提升一份进 sync（浅拷贝，
+    # 不污染库里存的环节数据），汇总拼接时按 sync.duration/sync.bpm 出片
+    sync = dict(sync)
+    timeline_meta = sync.get("timeline") if isinstance(sync.get("timeline"), dict) else {}
+    if not sync.get("duration") and timeline_meta.get("total_duration"):
+        sync["duration"] = float(timeline_meta["total_duration"])
+    if not sync.get("bpm") and timeline_meta.get("bpm"):
+        sync["bpm"] = float(timeline_meta["bpm"])
+    duration = (
+        float(sync.get("duration") or 0)
+        or float(timeline_meta.get("total_duration") or 0)
+        or float((rows[-1].get("t1") if rows else 0) or 0)
+    )
     return {
         "world": outline.get("world") or "",
         "background_lock": outline.get("background_lock") or {},
@@ -620,7 +651,7 @@ def build_spec(flow: dict) -> dict:
         "style": design.get("style") or "watercolor",
         "storyboard": {"rows": rows},
         "sync": sync,
-        "duration": float(sync.get("duration") or 0),
+        "duration": duration,
     }
 
 
