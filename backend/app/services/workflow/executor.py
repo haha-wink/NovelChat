@@ -172,8 +172,12 @@ def _members(flow: dict) -> list[dict]:
         return []
 
 
-def _role_drafts(flow: dict, stage_key: str, limit: int = 2) -> list[str]:
-    """派给角色 Agent 出草案（ReAct 那一轮由角色自己跑）；失败返回空。"""
+def _role_drafts(flow: dict, stage_key: str, note: str = "", limit: int = 2) -> list[str]:
+    """派给角色 Agent 出草案（ReAct 那一轮由角色自己跑）；失败返回空。
+
+    ``note`` 是用户对上一版的修改意见，必须原样传达给每个角色 Agent——
+    角色草稿是「驳回后」能落实修改意见的主要渠道，漏传会让驳回看起来像没被理解。
+    """
     from agent import admin_agent
 
     api_key = _api_key()
@@ -184,6 +188,11 @@ def _role_drafts(flow: dict, stage_key: str, limit: int = 2) -> list[str]:
     if not task:
         return []
     notes = f"用户需求：{str(flow.get('task') or '')[:800]}"
+    if note and note.strip():
+        notes += (
+            f"\n\n用户对上一版的修改意见（必须满足，你负责的那部分要照做）：\n"
+            f"{str(note).strip()[:800]}"
+        )
     drafts: list[str] = []
     for member in members[:limit]:
         try:
@@ -224,7 +233,7 @@ def _task_context(flow: dict, stage_key: str, note: str) -> str:
     stages = flow.get("stages") or []
     index = next((i for i, s in enumerate(stages) if s.get("key") == stage_key), 0)
     prior = _prior(flow, index)
-    drafts = _role_drafts(flow, stage_key) if stage_key in _ROLE_STAGES else []
+    drafts = _role_drafts(flow, stage_key, note=note) if stage_key in _ROLE_STAGES else []
     parts = [f"用户需求：\n{str(flow.get('task') or '')[:2500]}"]
     assets = [item for item in (flow.get("assets") or []) if isinstance(item, dict)]
     if assets:
@@ -243,6 +252,14 @@ def _task_context(flow: dict, stage_key: str, note: str) -> str:
             + "、".join(roster[:12]))
     if prior:
         parts.append(f"已通过的环节：\n{prior}")
+    # 上一版（只在这一环节被驳回重跑时才有）：让模型对照着改，而不是凭空猜
+    current_stage = stages[index] if index < len(stages) else {}
+    previous = current_stage.get("data") or {}
+    if note and previous:
+        parts.append(
+            "上一版（用户驳回的这一版，修改意见是针对它的）：\n"
+            + json.dumps(previous, ensure_ascii=False)[:2200]
+        )
     if drafts:
         parts.append("角色 Agent 的草案（供你统筹，不一定全采用）：\n" + "\n".join(drafts))
     if note:

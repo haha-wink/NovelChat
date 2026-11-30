@@ -320,6 +320,7 @@ def _role_agent(api_key: str, member: dict) -> Optional[Any]:
             character=character,
             book_title=book.get("title") or "",
             user_name="朋友",
+            work_mode=True,
         )
     except Exception:  # noqa: BLE001
         logger.exception("管理员：构建角色 Agent 失败：%s", member.get("name"))

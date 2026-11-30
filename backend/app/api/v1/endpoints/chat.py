@@ -93,9 +93,10 @@ async def shelf_chat(shelf_id: str, req: ChatRequest, request: Request):
                 character=character,
                 book_title=book.get("title") or "",
                 user_name=session.display_name,
+                work_mode=_resolve_mode(req.mode) == "work",
             )
         )
-        # 工作模式只挂 RAG 长期记忆，不带情绪/好感（派生状态只在聊天模式用）
+        # 工作模式不带情绪/好感、也不做 RAG 检索（见 attach_state include_memory）
         agent, _state = await anyio.to_thread.run_sync(
             functools.partial(
                 character_agent.attach_state,
@@ -548,6 +549,7 @@ async def chat_endpoint(req: ChatRequest, request: Request):
         character=character,
         book_title=book["title"],
         user_name=session.display_name,
+        work_mode=_resolve_mode(req.mode) == "work",
     )
     try:
         agent = await anyio.to_thread.run_sync(build)

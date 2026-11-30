@@ -294,14 +294,14 @@ def review(
         if index == 0 and plan:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=1, status="running")
-            _advance_async(flow_id, str(rebuilt[1].get("key")))
+            _advance_async(flow_id, str(rebuilt[1].get("key")), note=note)
             return {"ok": True, "flow": public(get(flow_id)), "next": str(rebuilt[1].get("key")),
                     "message": (f"环节按你的反馈调整为 {len(rebuilt)} 个："
                                 + " → ".join(str(item.get("title")) for item in rebuilt)
                                 + f"。接着做「{rebuilt[1].get('title')}」。")}
         next_key = str(stages[index + 1].get("key"))
         db.update_work_flow(flow_id, stages=stages, current=index + 1, status="running")
-        _advance_async(flow_id, next_key)
+        _advance_async(flow_id, next_key, note=note)
         return {"ok": True, "flow": public(get(flow_id)), "next": next_key,
                 "message": f"「{stage.get('title')}」已通过，接着做「{stage_defs.stage_title(next_key)}」。"}
 

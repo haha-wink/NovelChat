@@ -61,6 +61,11 @@
     <div v-if="current" class="wf-current">
       <p class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
 
+      <p
+        v-if="current.review?.note"
+        class="wf-note"
+      >按你的意见调整：{{ current.review.note }}</p>
+
       <div v-if="current.artifacts?.length" class="wf-artifacts">
         <a
           v-for="artifact in current.artifacts"

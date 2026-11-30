@@ -1817,6 +1817,17 @@ body.resizing-task {
   white-space: pre-wrap;
 }
 
+.wf-note {
+  margin: 4px 0 0;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: rgba(217, 119, 87, 0.08);
+  border-left: 3px solid #d97757;
+  color: #7c3a1e;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .wf-data pre {
   max-height: 160px;
   overflow: auto;

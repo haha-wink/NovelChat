@@ -52,6 +52,7 @@ def attach_state(
     *,
     user_text: str = "",
     include_affect: bool = True,
+    include_memory: Optional[bool] = None,
 ) -> Tuple[Agent, dict]:
     """把本轮情绪状态 + RAG 检索到的相关记忆挂到 Agent 的**副本**上。
 
@@ -60,14 +61,18 @@ def attach_state(
     ``user_text`` 是用户这一句原话：有它才做记忆检索（按"场景 + 语义"捞相关片段）。
     检索失败返回空串，不影响回复。
 
-    ``include_affect=False``（工作模式）只挂 RAG 长期记忆，不带情绪/好感——
-    工作模式里角色只负责干活，派生状态不参与任务判断。
+    ``include_affect=False``（工作模式）不带情绪/好感——工作模式里角色只负责干活，
+    派生状态不参与任务判断。
+
+    ``include_memory``：默认跟随 ``include_affect``（工作模式 = False，不检索 RAG，
+    避免原著记忆干扰任务）；单聊模式显式传 True 也不受影响。
     """
     state = affect.load_state(character, user_id) if include_affect else {}
     per_run = copy.copy(agent)
     context = affect.prompt_block(state) if include_affect else ""
+    use_memory = include_affect if include_memory is None else bool(include_memory)
 
-    if user_text:
+    if user_text and use_memory:
         try:
             recalled = rag.recall_block(
                 str(character.get("id") or ""),

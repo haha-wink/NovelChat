@@ -1530,6 +1530,21 @@ def character_agent_checks() -> None:
     shown = [t for t in ("记忆一", "记忆二", "记忆三", "记忆四", "记忆五") if t in instructions]
     check("闭环：初始记忆按 top-k 截断", len(shown) == 3, str(shown))
 
+    # ---- 工作模式：角色不带初始记忆 ----
+    work = agent_manager.build_instructions(
+        character=character, book_title="闭环书", user_name="读者", work_mode=True,
+    )
+    check("闭环：工作模式指令是空白纪律模板",
+          "角色「沈砚」" in work and "工作模式" in work and "不要引用你自己的记忆" in work,
+          work[:100])
+    check("闭环：工作模式不带原著片段/样本/摘要",
+          not any(t in work for t in ("记忆一", "记忆二", "说话样本", "原著片段记忆", "记忆摘要")),
+          work[:120])
+    check("闭环：工作模式与聊天模式缓存键分离",
+          agent_manager.cache_key("k", character, "读者")
+          != agent_manager.cache_key("k", character, "读者", work_mode=True),
+          "缓存键相同！")
+
     # ---- 易变部分：挂到副本，缓存对象不受影响 ----
     cached = _CopyableFakeAgent()
     per_run, state = character_agent.attach_state(cached, character, "u_agent")
@@ -1538,6 +1553,31 @@ def character_agent_checks() -> None:
     check("闭环：副本带「此刻状态」", "此刻状态" in block, block[:80])
     check("闭环：状态块不含数字", not re.search(r"\d", block), block[:100])
     check("闭环：缓存对象未被污染", cached.additional_context is None)
+
+    # ---- 工作模式：不做 RAG 检索（原著记忆不进任务判断） ----
+    recall_calls = []
+    original_recall = character_agent.rag.recall_block
+    character_agent.rag.recall_block = lambda *a, **k: (recall_calls.append(1), "检索出来的片段")[1]
+    try:
+        per_work, _ = character_agent.attach_state(
+            cached, character, "u_agent", user_text="帮我做支 MV",
+            include_affect=False,
+        )
+        check("闭环：工作模式不做 RAG 检索", len(recall_calls) == 0, str(recall_calls))
+        per_chat, _ = character_agent.attach_state(
+            cached, character, "u_agent", user_text="今天天气不错",
+            include_affect=True,
+        )
+        check("闭环：聊天模式做 RAG 检索",
+              len(recall_calls) == 1 and "检索出来的片段" in (per_chat.additional_context or ""),
+              str(recall_calls))
+        per_no, _ = character_agent.attach_state(
+            cached, character, "u_agent", user_text="x",
+            include_affect=True, include_memory=False,
+        )
+        check("闭环：include_memory=False 显式关闭 RAG", len(recall_calls) == 1, str(recall_calls))
+    finally:
+        character_agent.rag.recall_block = original_recall
 
     # ---- 闭环：这一轮的情绪影响下一轮的提示词 ----
     affect.observe_user_message(character=character, user_id="u_agent", text="废物，闭嘴")
@@ -3058,7 +3098,10 @@ def workflow_checks() -> None:
         ]},
     }
 
+    seen_notes: list[str] = []
+
     def fake_run(flow, stage_key, note=""):
+        seen_notes.append(note or "")
         if stage_key == "assembly":
             return {"summary": "已开始渲染", "data": {"job_id": "anim_fake", "duration": 6.0},
                     "degraded": False}
@@ -3097,6 +3140,48 @@ def workflow_checks() -> None:
               design["status"] == "awaiting_review" and design["attempts"] >= 2
               and design["review"].get("note") == "角色要同框",
               f"{design['status']}/{design['attempts']}/{design['review']}")
+        check("工作流：驳回意见到达环节执行（不再被吞掉）",
+              "角色要同框" in (seen_notes[-1] if seen_notes else ""),
+              str(seen_notes[-3:]))
+
+        # 驳回意见要原样传达给角色草稿 Agent（不然角色不知道用户改了什么）
+        from agent import admin_agent as _admin_mod
+        role_captured: dict[str, str] = {}
+
+        def fake_role_reply(api_key, member, task, notes, conversation_id):
+            role_captured[str(member.get("character_id"))] = notes
+            return "我已按意见调整了分镜。"
+
+        original_role = _admin_mod._role_reply
+        original_members = executor._members
+        original_api = executor._api_key
+        executor._members = lambda flow_dct: [
+            {"character_id": "c1", "name": "阿宁", "role": "导演"},
+            {"character_id": "c2", "name": "老周", "role": "工程师"},
+        ]
+        executor._api_key = lambda: "smoke-key"
+        _admin_mod._role_reply = fake_role_reply
+        try:
+            drafts = executor._role_drafts(
+                manager.get(flow_id), "design", note="角色要同框", limit=2,
+            )
+            check("工作流：驳回意见原样传给每个角色 Agent",
+                  len(role_captured) == 2
+                  and all("用户对上一版的修改意见" in v and "角色要同框" in v
+                          for v in role_captured.values()),
+                  str(role_captured)[:160])
+            check("工作流：每个角色都交回了草稿（用于统筹重做）",
+                  len(drafts) == 2
+                  and all(d.startswith("阿宁") or d.startswith("老周") for d in drafts),
+                  str(drafts)[:120])
+            ctx = executor._task_context(manager.get(flow_id), "design", note="车站要下雨")
+            check("工作流：重跑上下文含上一版产物对照",
+                  "上一版" in ctx and "车站" in ctx and "车站要下雨" in ctx,
+                  ctx[-200:])
+        finally:
+            _admin_mod._role_reply = original_role
+            executor._members = original_members
+            executor._api_key = original_api
 
         # 继续通过到汇总（设计→分镜→串联→汇总，全部通过后流程完成）
         for _ in range(8):
