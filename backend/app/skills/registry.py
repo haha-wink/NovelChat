@@ -175,9 +175,16 @@ def choose(signals: dict, *, mode: str = "chat") -> Optional[Skill]:
 def run_for(
     signals: dict, *, mode: str = "chat", extra: Optional[dict] = None
 ) -> Optional[SkillResult]:
-    """挑一个技能并执行；没有合适的返回 None。"""
+    """挑一个技能并执行；没有合适的返回 None。
+
+    ``extra["workflow_active"]`` 为真时，**不执行会起任务的技能**：这一轮工作流
+    已经接管了（正在等审核/正在跑环节），技能再起一个渲染任务就会出现两份成片。
+    """
     skill = choose(signals or {}, mode=mode)
     if skill is None:
+        return None
+    if skill.starts_job and (extra or {}).get("workflow_active"):
+        logger.info("技能 %s 会起任务，但工作流已接管这一轮：跳过", skill.name)
         return None
     context = {
         "emotion": (signals or {}).get("emotion") or "难过",
@@ -211,6 +218,7 @@ def describe() -> dict:
                 "tools": [name for name, _ in skill.steps],
                 "requires": list(skill.requires),
                 "external": skill.external,
+                "starts_job": skill.starts_job,
                 "available": _usable(skill)[0],
                 "missing": _usable(skill)[1],
             }

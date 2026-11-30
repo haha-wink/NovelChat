@@ -7,6 +7,9 @@ external: true
 when:
   keywords: [动画, 短片, 视频, 动图, gif, GIF, MV, mv, 渲染, 歌词, 像素]
   action_words: [帮我, 给我, 做一个, 做一段, 做个, 做, 生成, 剪, 来一段, 出一段, 拍一段, 为这首歌]
+  # 纯文字创作（填词/作词/写歌词）是 writing 的活，不是起渲染任务。
+  # 注意别写成「写一段歌词」——「写一段歌词然后做 MV」是要片子的，不能挡。
+  not_keywords: [填词, 作词, 写歌词]
   not_crisis: true
   base: 0.55
   bonus: 0.3

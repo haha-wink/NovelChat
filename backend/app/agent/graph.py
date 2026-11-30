@@ -268,9 +268,18 @@ async def skill_node(state: TurnState) -> dict:
         elif kind == "audio":
             audio = path
     extra = {"style": style, "lyrics_file": lyrics_file, "audio": audio}
+    # 工作流已接管这一轮时，技能不能再起渲染任务（否则会出现两份成片）
+    conversation_id = str(state.get("conversation_id") or "")
+    if mode == "work" and conversation_id:
+        try:
+            from services.workflow import manager as workflow_manager
+
+            extra["workflow_active"] = workflow_manager.active(conversation_id) is not None
+        except Exception:  # noqa: BLE001
+            extra["workflow_active"] = False
 
     try:
-        if extra.get("lyrics_file") or extra.get("audio"):
+        if (extra.get("lyrics_file") or extra.get("audio")) and not extra.get("workflow_active"):
             skill = skills.get("animation")
             result = skill.run({**payload, **extra}) if skill else None
         else:

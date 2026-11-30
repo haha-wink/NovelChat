@@ -2149,6 +2149,39 @@ def skill_checks() -> None:
           block.startswith("【可用素材") and block.count("- ") == len(vent.materials),
           block[:40])
 
+    # ---- 工作模式技能冲突（同一个需求只能有一个技能接）----
+    def work_pick(text: str) -> str:
+        scored = []
+        for item in skill_registry.available("work"):
+            value = item.score({"text": text, "intent": "chat", "emotion": "平静",
+                                "crisis": False, "intensity": 0.3})
+            if value > 0:
+                scored.append((value, item.name))
+        scored.sort(reverse=True)
+        return scored[0][1] if scored else ""
+
+    check("技能冲突：写歌词归 writing，不起渲染任务",
+          work_pick("帮我写一段歌词") == "writing", work_pick("帮我写一段歌词"))
+    check("技能冲突：写周报归 writing",
+          work_pick("帮我写个周报") == "writing", work_pick("帮我写个周报"))
+    check("技能冲突：要做 MV 仍归 animation",
+          work_pick("帮我做一支车站 MV，154 BPM") == "animation",
+          work_pick("帮我做一支车站 MV，154 BPM"))
+    check("技能冲突：写歌词+做 MV 归做片子的技能",
+          work_pick("帮我写一段歌词然后做一支 MV") == "animation",
+          work_pick("帮我写一段歌词然后做一支 MV"))
+
+    # 会起任务的技能要能识别出来（工作流接管时靠它拦）
+    job_skills = {item.name for item in skill_registry.all_skills() if item.starts_job}
+    check("技能冲突：会起任务的技能被标出来",
+          {"animation", "mv_story"} <= job_skills, str(sorted(job_skills)))
+    blocked = skill_registry.run_for(
+        {"text": "帮我做一支车站 MV", "intent": "chat", "emotion": "平静",
+         "crisis": False, "intensity": 0.3},
+        mode="work", extra={"workflow_active": True})
+    check("技能冲突：工作流接管时不另起任务", blocked is None,
+          str(blocked.skill if blocked else None))
+
 
 def skill_asset_checks() -> None:
     """群聊/单聊带上传素材时，技能层能拿到歌词/配乐和风格。"""
@@ -3615,6 +3648,57 @@ def workflow_artifact_checks() -> None:
           and not artifacts.wants_visual_preview("歌词拆分与分镜整合"),
           str([artifacts.wants_visual_preview(t) for t in
                ("关键帧与动态预览", "角色卡与场景锁定", "校验与交付")]))
+
+    # 真实画面预览（ClaudeAnimationBase 引擎）：数据映射 + 渲染失败必须降级
+    from services.workflow import preview_render
+
+    frames = preview_render._frames_from_data(
+        {"cast": [{"name": "林晚", "role": "女主", "look": {"color": "#D97757"},
+                   "props": ["发间小花"]}],
+         "sets": [{"name": "小镇火车站月台"}]},
+        "场景·角色·风格设计")
+    check("预览：设计环节按角色出帧，且 set 判成站台",
+          len(frames) == 1 and frames[0]["cast"] == ["林晚"]
+          and frames[0]["kind"] == "station", str(frames)[:140])
+    check("预览：角色卡带发间小花与配色",
+          preview_render._cast_from_data(
+              {"cast": [{"name": "林晚", "look": {"color": "#D97757"},
+                         "props": ["发间小花"]}]})[0]["prop"] == "flower",
+          "no flower")
+    rows_frames = preview_render._frames_from_data(
+        {"rows": [{"set": "车厢窗边·夜", "cast": ["林晚"], "lyric": "第一句"},
+                  {"set": "星空", "cast": ["沈砚"], "lyric": "第二句"}]},
+        "分镜预设")
+    check("预览：分镜环节逐句出帧，场景类型按 set 判",
+          len(rows_frames) == 2
+          and rows_frames[0]["kind"] == "window"
+          and rows_frames[1]["kind"] == "night", str(rows_frames)[:160])
+
+    # 没有 node/chrome 时不能抛异常，必须返回空让调用方回退 SVG
+    real_available = preview_render.available
+    preview_render.available = lambda: False
+    try:
+        fallback = artifacts.render_stage_preview(
+            "wf_smoke_art", "step1", "场景·角色·风格设计",
+            {"cast": [{"name": "林晚", "look": {"color": "#D97757"}}]})
+        check("预览：真实渲染不可用时回退 SVG 示意图",
+              bool(fallback) and fallback[0]["name"].endswith(".svg"),
+              str(fallback)[:120])
+    finally:
+        preview_render.available = real_available
+
+    # 渲不出来（异常）同样要降级，不能让环节失败
+    real_render = preview_render.render_preview
+    preview_render.render_preview = lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom"))
+    try:
+        crashed = artifacts.render_stage_preview(
+            "wf_smoke_art", "step1", "场景·角色·风格设计",
+            {"cast": [{"name": "林晚", "look": {"color": "#D97757"}}]})
+        check("预览：真实渲染报错时回退 SVG，不拖垮环节",
+              bool(crashed) and crashed[0]["name"].endswith(".svg"),
+              str(crashed)[:120])
+    finally:
+        preview_render.render_preview = real_render
 
     view = manager.public({
         "id": "wf_smoke_art", "kind": "mv", "title": "t", "task": "t", "status": "running",

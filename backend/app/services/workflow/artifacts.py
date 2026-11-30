@@ -187,11 +187,19 @@ def _storyboard_sheet(flow_id: str, title: str, rows: list[dict]) -> Optional[di
 
 
 def render_stage_preview(flow_id: str, stage_key: str, title: str, data: dict) -> list[dict]:
-    """只给「该产出图片/视频/动画」的环节生成预览图；其余环节返回空。"""
+    """只给「该产出图片/视频/动画」的环节生成预览图；其余环节返回空。
+
+    优先用 ClaudeAnimationBase 引擎渲**真实画面**（角色卡实拍 / 逐句分镜），
+    渲不出来（没 node/chrome、超时、页面报错）再退回 SVG 示意图——降级不能
+    挡住流程，但能渲就一定要渲真图，用户审核的是画面本身。
+    """
     if not isinstance(data, dict) or not data:
         return []
     if not wants_visual_preview(title):
         return []
+    real = _real_preview(flow_id, stage_key, title, data)
+    if real:
+        return real
     safe_key = re.sub(r"[^0-9a-zA-Z_-]", "", stage_key or "stage")
     label = str(title or safe_key)[:20]
     artifacts: list[dict] = []
@@ -239,9 +247,21 @@ def _rename(flow_id: str, old: str, new: str) -> None:
         source.replace(folder / new)
 
 
+def _real_preview(flow_id: str, stage_key: str, title: str, data: dict) -> list[dict]:
+    """真实画面预览：交给 ClaudeAnimationBase 引擎渲染，失败返回 []（回退 SVG）。"""
+    try:
+        from services.workflow import preview_render
+
+        return preview_render.render_preview(
+            flow_id, stage_key, title, data, folder=_folder(flow_id))
+    except Exception:  # noqa: BLE001 - 真实渲染失败必须能降级
+        logger.exception("预览：真实渲染失败，回退示意图（%s/%s）", flow_id, stage_key)
+        return []
+
+
 def artifact_file(flow_id: str, name: str) -> Optional[Path]:
     safe = re.sub(r"[^0-9a-zA-Z_.-]", "", name or "")
-    if not safe or not safe.endswith(".svg"):
+    if not safe or not safe.endswith((".svg", ".png")):
         return None
     path = _folder(flow_id) / safe
     return path if path.is_file() else None

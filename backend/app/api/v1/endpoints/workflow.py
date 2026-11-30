@@ -34,7 +34,7 @@ async def workflow_current(conversation_id: str = "", full: int = 0) -> dict:
 
 @router.get("/workflow/{flow_id}/artifact/{name}")
 async def workflow_artifact(flow_id: str, name: str):
-    """环节预览图（SVG）：设计稿 / 分镜胶片 / 时间轴。"""
+    """环节预览图：真实渲染的 PNG（Clawd 实拍 / 逐句画面）或 SVG 示意图。"""
     from services.workflow import artifacts as artifact_mod
 
     path = await anyio.to_thread.run_sync(
@@ -42,7 +42,8 @@ async def workflow_artifact(flow_id: str, name: str):
     )
     if not path:
         raise HTTPException(status_code=404, detail="预览图不存在")
-    return FileResponse(str(path), media_type="image/svg+xml")
+    media = "image/png" if str(path).lower().endswith(".png") else "image/svg+xml"
+    return FileResponse(str(path), media_type=media)
 
 
 @router.get("/workflow/latest")

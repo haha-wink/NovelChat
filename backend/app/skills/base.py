@@ -66,6 +66,9 @@ class Skill:
     requires: tuple[str, ...] = ()
     #: 大技能（自带引擎/素材，可放在仓库外）——可插拔包用
     external: bool = False
+    #: 会起后台任务（渲染/出片）：工作流已经接管这一轮时不能再起，
+    #: 否则「工作流 + 技能」会同时开两个任务，任务栏出现重复成片
+    starts_job: bool = False
     #: SKILL.md 正文（给模型看的说明，可选注入）
     body: str = ""
     #: 技能目录（排查用）

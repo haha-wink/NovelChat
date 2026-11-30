@@ -25,6 +25,7 @@ from skills import loader
 #: when 里认得的条件
 KNOWN_WHEN_KEYS = {
     "intent", "emotion", "keywords", "action_words",
+    "not_keywords", "need_words",
     "min_intensity", "crisis", "not_crisis", "base", "bonus",
 }
 

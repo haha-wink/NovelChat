@@ -47,6 +47,11 @@ SKILLS_PACKAGE_DIR = Path(__file__).resolve().parent
 
 _FRONTMATTER = re.compile(r"^---\s*\n(.*?)\n---\s*\n?(.*)$", re.S)
 
+#: 会起后台任务的工具名：这些技能不能和工作流同时开工（否则任务栏出现两个成片）
+_JOB_TOOLS = frozenset({
+    "animation_start", "story_mv_start", "animation_rerender",
+})
+
 
 def _split_top_level(text: str) -> list[str]:
     """按顶层逗号拆，括号里的逗号不算。
@@ -223,6 +228,20 @@ def build_when(rules: dict):
         if action_words and not any(str(word) in text for word in action_words):
             return 0.0
 
+        # 排除词：命中就完全不适用。用来防止「大技能抢走别的技能的活」
+        # （例如 animation 的关键词里有「歌词」，但用户说「帮我写一段歌词」
+        #   是 writing 的活，不该起渲染任务）。
+        not_keywords = _as_list(rules.get("not_keywords"))
+        if not_keywords and any(str(word) in text for word in not_keywords):
+            return 0.0
+
+        # 必须词：列表里的每一组都必须命中（AND），组内任一命中即可（OR）。
+        # 形如 ``need_words: [[雨, 夜], [车站]]``：要求同时提到（雨或夜）和 车站。
+        for group in rules.get("need_words") or []:
+            wanted = _as_list(group)
+            if wanted and not any(str(word) in text for word in wanted):
+                return 0.0
+
         base = float(rules.get("base") or 0.7)
         bonus = float(rules.get("bonus") or 0.0)
         if bonus and action_words:
@@ -262,6 +281,9 @@ def parse_skill(path: Path) -> Optional[Skill]:
         steps=[(str(item[0]), dict(item[1] or {})) for item in steps],
         requires=tuple(str(item) for item in _as_list(meta.get("requires"))),
         external=bool(meta.get("external") or False),
+        # 没显式声明时按「有没有 job 类工具」推断，老技能包不用改也能被门禁识别
+        starts_job=bool(meta.get("starts_job")) or any(
+            str(item[0]) in _JOB_TOOLS for item in steps if item),
         body=body,
         path=str(skill_file),
         when_rules=dict(meta.get("when") or {}),

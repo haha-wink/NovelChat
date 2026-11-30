@@ -619,10 +619,22 @@ def _run_skill(state: GroupState, shelf_id: str, conversation_id: str = "") -> t
     extra = _skill_assets(state)
     extra["conversation_id"] = conversation_id
     mode = str(state.get("mode") or "chat")
+    # 工作流已经接管这一轮（等审核/正在跑环节）：技能不能再起渲染任务，
+    # 否则任务栏会同时出现「工作流的成片」和「技能另起的成片」两份。
+    if mode == "work" and conversation_id:
+        try:
+            from services.workflow import manager as workflow_manager
+
+            extra["workflow_active"] = workflow_manager.active(conversation_id) is not None
+        except Exception:  # noqa: BLE001 - 查工作流失败就当没有
+            extra["workflow_active"] = False
     try:
         if extra.get("lyrics_file") or extra.get("audio"):
             # 用户传了歌词/配乐，意图已经很明确：直接跑 animation，
             # 不要因为措辞没命中关键词就什么都不做
+            if extra.get("workflow_active"):
+                logger.info("工作流已接管，跳过 lyrics/audio 直跑 animation")
+                return "", "", []
             skill = skills.get("animation")
             result = skill.run({**payload, **extra}) if skill else None
         else:

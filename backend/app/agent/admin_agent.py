@@ -573,13 +573,14 @@ async def _role_react(
 
     action = str(decision.get("action") or "reply").strip().lower()
     thought = str(decision.get("thought") or "").strip()
+    # 起任务的三条路（animation / story / rerender）都要受 allow_tool 管：
+    # 工作流已经接管，或本轮已有角色起过任务时，一律只汇报。
+    if not allow_tool and action in ("animation", "story", "rerender"):
+        action = "reply"
+        thought = thought or "本轮已有任务在跑（或工作流已接管），我只汇报方案"
     # 模型有时把「做 MV」当成「聊方案」，任务里明明写着渲染/分镜还选 reply。
     # 这种硬需求直接改走工具，不让它用一段话把活糊过去。
-    if action == "animation" and not allow_tool:
-        # 本轮已经有角色在起任务了：方案型角色只汇报，别再起一版
-        action = "reply"
-        thought = thought or "本轮已有执行角色起任务，我只出方案"
-    if (allow_tool and action not in ("animation", "status", "rerender")
+    if (allow_tool and action not in ("animation", "story", "status", "rerender")
             and _asks_to_render(task)):
         action = "animation"
         thought = thought or "这是产出需求，直接调动画工具"
@@ -730,6 +731,16 @@ async def run(
     long_term = await asyncio.to_thread(_long_term, shelf_id)
     roster = _roster(members)
 
+    # 工作流已经接管这一轮（等审核 / 正在跑环节）：管理员不能再派「起渲染任务」的活，
+    # 否则任务栏会同时出现工作流的成片和管理员另起的一份。只让它汇总/回答。
+    workflow_busy = False
+    try:
+        from services.workflow import manager as workflow_manager
+
+        workflow_busy = workflow_manager.active(conversation_id) is not None
+    except Exception:  # noqa: BLE001 - 查不到就当没有
+        workflow_busy = False
+
     try:
         plan = _json(await asyncio.to_thread(
             _llm, api_key,
@@ -753,7 +764,7 @@ async def run(
         if isinstance(step, dict) and str(step.get("task") or "").strip()
         and _strip_name(str(step.get("agent") or ""), members)
     ]
-    if not useful and _looks_like_video_request(cleaned):
+    if not useful and _looks_like_video_request(cleaned) and not workflow_busy:
         executor = next(
             (m for m in members if str(m.get("name") or "").strip()), {}
         )
@@ -804,7 +815,8 @@ async def run(
                 api_key, member, task,
                 notes=notes, conversation_id=conversation_id,
                 assets=assets or [],
-                allow_tool=jobs_made == 0,
+                # 工作流已接管 / 本轮已经起过任务：角色只能汇报，不能再起一版
+                allow_tool=(jobs_made == 0 and not workflow_busy),
             )
             dispatched += 1
             report = str(result.get("report") or "").strip()
