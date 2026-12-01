@@ -107,42 +107,229 @@ def _out_dir() -> Path:
 
 #: 单图场景脚本。
 #:
-#: **不能自己写 setup/draw**：模板的 core.js 已经定义了 setup/draw（它管画布、
-#: 纸纹、像素密度、window.ready 和 renderAt），再定义一次会把它们盖掉，
-#: 渲染器就永远等不到 window.ready，直接超时失败。
-#: 正确接法是用模板提供的 shots() 注册一个镜头，画布和合成交给 core.js。
+#: **不能自己写 setup/draw**：模板的 core.js 已经定义了它们（画布、纸纹、
+#: window.ready、renderAt），再定义一次会盖掉，渲染器永远等不到 window.ready。
+#: 正确接法是用模板的 shots() 注册镜头。
+#:
+#: 这个场景**必须真的读 SPEC**：上一版只用了 palette，主体颜色、背景、头顶
+#: 装饰全写死，于是「粉色的戴小白花的 clawd」和「橙色 clawd」画出来一模一样——
+#: 用户看到的是一张和提示词无关的图。
 _SCENE_JS = """
-// image_gen: 一张静态画面（用 shots 注册，交给 core.js 合成）
+// image_gen: 按 SPEC 画一张静态画面（用 shots 注册，交给 core.js 合成）
 const SPEC = __SPEC__;
+
+// 颜色工具：'#rrggbb' <-> [r,g,b]
+function toRgb(hex) {
+  const h = String(hex || '#888888').replace('#', '');
+  const s = h.length === 3 ? h.split('').map(c => c + c).join('') : h;
+  const n = parseInt(s, 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+function toHex(rgb) {
+  return '#' + rgb.map(v => Math.max(0, Math.min(255, Math.round(v)))
+    .toString(16).padStart(2, '0')).join('');
+}
+function shade(hex, k) {          // k<1 变暗，k>1 变亮
+  const c = toRgb(hex);
+  return toHex(k <= 1 ? c.map(v => v * k) : c.map(v => v + (255 - v) * (k - 1)));
+}
+function tintMix(a, b, k) {       // 按比例混两色
+  const A = toRgb(a), B = toRgb(b);
+  return toHex(A.map((v, i) => v + (B[i] - v) * k));
+}
+
 shots([[0, (t) => {
-  const [a, b] = SPEC.palette;
-  // 背景：从下往上压深的夜色，再加一层水彩晕染
-  paint(rectPts(-200, -200, W + 400, H + 400), { wash: a, washOp: 210, ink: null });
-  paint(ellPts(W * 0.5, H * 0.92, W * 0.85, H * 0.5, 30, 10),
-        { fill: b, fillOp: 60, bleed: .35, tex: .6, ink: null });
-  // 远山：两道低饱和的山脊
-  paint(ellPts(W * 0.28, H * 0.98, W * 0.5, H * 0.26, 40, 2),
-        { wash: mixCol(a, PAL.night, .4), fillOp: 120, bleed: .1, tex: .6, ink: PAL.ink, sw: 1 });
-  paint(ellPts(W * 0.78, H * 0.99, W * 0.45, H * 0.22, 40, 2),
-        { wash: mixCol(a, PAL.night, .55), fillOp: 110, bleed: .1, tex: .6, ink: PAL.ink, sw: 1 });
-  // 星星：固定种子，保证同一提示词每次画出来一样
-  for (let i = 0; i < 34; i++) {
-    boilSeed('s' + i);
-    const x = hash(i) * W, y = hash(i + 90) * H * 0.62;
-    paint(starPts(x, y, 2.5 + 4 * hash(i + 40), .35, 4),
-          { wash: PAL.cream, washOp: 200, ink: null });
+  const body = SPEC.bodyColor || '#c9855a';
+  const bg   = SPEC.bgColor   || '#0f2a4a';
+  const fg   = SPEC.fgColor   || '#f7f3ea';
+  const deco = SPEC.decor || [];
+
+  // 1) 背景：整幅铺满，再压一层同色晕染做纸感
+  paint(rectPts(-200, -200, W + 400, H + 400),
+        { wash: bg, washOp: 255, ink: null });
+  paint(ellPts(W * .5, H * .58, W * .78, H * .55, 36, 8),
+        { fill: shade(bg, 1.18), fillOp: 55, bleed: .4, tex: .55, ink: null });
+
+  // 2) 场景元素：按 decor 里的关键词挑（夜景/月亮/星星/山/地面/花）
+  const has = (k) => deco.includes(k);
+  if (has('night') || has('stars')) {
+    for (let i = 0; i < 32; i++) {
+      boilSeed('star' + i);
+      const x = hash(i) * W, y = hash(i + 90) * H * .6;
+      paint(starPts(x, y, 2.5 + 4 * hash(i + 40), .35, 4),
+            { wash: fg, washOp: 200, ink: null });
+    }
   }
-  // 月亮
-  boilSeed('moon');
-  paint(ellPts(W * 0.76, H * 0.17, 78, 78, 24, 1.5),
-        { wash: PAL.cream, fill: PAL.ochre, fillOp: 40, ink: null });
-  // 主体：Clawd 站在地面上（模板自带角色，配色跟主题走）
-  clawd(W * 0.5, H * 0.72, 26, feel('happy', 0));
-  // 地面
-  paint(rectPts(-100, H * 0.78, W + 200, H * 0.3),
-        { wash: mixCol(a, PAL.ink, .35), washOp: 150, ink: null });
+  if (has('moon')) {
+    boilSeed('moon');
+    paint(ellPts(W * .76, H * .17, 76, 76, 24, 1.5),
+          { wash: fg, fill: '#e8d9b0', fillOp: 45, ink: null });
+  }
+  if (has('hill') || has('ground')) {
+    paint(ellPts(W * .26, H * .99, W * .52, H * .24, 40, 2),
+          { wash: shade(bg, .72), fillOp: 130, bleed: .1, tex: .6,
+            ink: shade(bg, .55), sw: 1 });
+    paint(ellPts(W * .8, H * .995, W * .46, H * .2, 40, 2),
+          { wash: shade(bg, .62), fillOp: 120, bleed: .1, tex: .6,
+            ink: shade(bg, .48), sw: 1 });
+  }
+
+  // 3) 主体：clawd。颜色来自 SPEC，不是写死的橙色
+  const u = SPEC.unit || 26;
+  const cx = W * (SPEC.cx != null ? SPEC.cx : .5);
+  const cy = H * (SPEC.cy != null ? SPEC.cy : .72);
+  // 表情：默认微笑（用户没说心情时也别画成睡着的样子）
+  const mood = has('happy') ? 'happy' : (has('sad') ? 'sad' : 'happy');
+  // 颜色必须用 col/dk/lt 直接给：tint 只按 55% 混进默认的陶土色，
+  // 而且 feel() 自带的 tint 会把它盖掉——那正是「要粉色却出橙色」的原因。
+  const opt = Object.assign({}, feel(mood, 0), {
+    col: body,
+    dk: shade(body, .72),
+    lt: tintMix(body, '#ffffff', .45),
+  });
+  clawd(cx, cy, u, opt);
+
+  // 4) 头顶装饰：花。clawd() 没有花的样式，这里直接画在头顶
+  if (has('flower')) {
+    const fy = cy - u * 8.6, fr = u * (SPEC.flowerSize || 1.15);
+    const petal = SPEC.flowerColor || '#ffffff';
+    boilSeed('flower');
+    for (let i = 0; i < 5; i++) {
+      const a = -Math.PI / 2 + i * Math.PI * 2 / 5;
+      paint(ellPts(cx + Math.cos(a) * fr * .82, fy + Math.sin(a) * fr * .82,
+                   fr * .72, fr * .62, 18, 1),
+            { wash: petal, washOp: 255, ink: shade(petal, .55), sw: 1.1 });
+    }
+    paint(ellPts(cx, fy, fr * .42, fr * .42, 16, .8),
+          { wash: '#f4c95d', washOp: 255, ink: shade('#f4c95d', .55), sw: 1 });
+  }
+  if (has('hat')) {
+    clawd(cx, cy, u, Object.assign({}, opt, { hat: SPEC.hat || 'party' }));
+  }
+
+  // 5) 留白时给一层极淡的边角压暗，避免大面积纯色发空
+  paint(rectPts(-100, H * .84, W + 200, H * .3),
+        { wash: shade(bg, .8), washOp: 40, ink: null });
 }]]);
 """
+
+
+#: 颜色词 -> 色值。中文提示词里最常见的那些，按「主体色」和「背景色」分开用。
+_COLOR_WORDS = {
+    "粉": "#e8a0b8", "粉红": "#e888a8", "玫红": "#d4567a", "桃": "#f0a888",
+    "橙": "#c9855a", "橘": "#c9855a", "黄": "#e8c46a", "金": "#d9a84a",
+    "绿": "#7aa87a", "草绿": "#8fbc6a", "墨绿": "#3f6b52", "青": "#6ab8b8",
+    "蓝": "#5a8ac9", "深蓝": "#1b2a4a", "天蓝": "#8fc4e8", "紫": "#9a7ac9",
+    "红": "#c9564a", "棕": "#8a6a4a", "褐": "#8a6a4a", "米": "#e8ddc8",
+    "白": "#f7f3ea", "灰": "#9a9a9a", "黑": "#2b2233",
+    "watercolor": "#1b2a4a", "水彩": "#1b2a4a",
+}
+
+#: 背景/场景关键词 -> 场景元素（场景脚本按这些挑要画什么）
+_SCENE_WORDS = {
+    "夜": "night", "星": "stars", "月": "moon", "山": "hill", "地面": "ground",
+    "草地": "ground", "沙": "ground", "海": "ground", "雪": "ground",
+}
+
+
+def _color_of(text: str, default: str) -> str:
+    """从提示词里挑一个颜色（优先长的词，避免「深蓝」被「蓝」抢走）。"""
+    body = str(text or "")
+    for word in sorted(_COLOR_WORDS, key=len, reverse=True):
+        if word in body:
+            return _COLOR_WORDS[word]
+    return default
+
+
+def _subject_unit(width: int, text: str) -> int:
+    """按画布宽度算主体尺寸：占画面宽度的 1/3 左右才撑得住 16:9。"""
+    ratio = 0.30
+    if any(word in text for word in ("特写", "近景", "大头")):
+        ratio = 0.42
+    elif any(word in text for word in ("远景", "全身", "小一点")):
+        ratio = 0.22
+    # clawd 身体宽度约 10u，所以 u = 画宽 * ratio / 10
+    return max(14, int(int(width) * ratio / 10))
+
+
+def build_spec(prompt: str, *, style: str = "", palette=None,
+               width: int = _IMAGE_SIZE[0], height: int = _IMAGE_SIZE[1]) -> dict:
+    """把一句中文提示词翻成场景脚本能用的 SPEC。
+
+    这里做的事很朴素但关键：**把提示词里的颜色/装饰/场景真的变成绘制参数**。
+    上一版没有这一步，场景脚本只拿 palette，于是不管你要粉色还是橙色，
+    画出来都是同一张图。
+    """
+    body = str(prompt or "")
+    text = f"{body} {style or ''}"
+
+    # 主体色：优先取「clawd/主体/角色」**前面**的颜色词——那才是给主体的。
+    # 整句第一个颜色词可能是背景色（「深蓝夜色里的一只 clawd」）。
+    body_color = ""
+    for anchor_word in ("clawd", "主体", "角色", "人物", "它"):
+        pos = body.lower().find(anchor_word)
+        if pos > 0:
+            head = body[max(0, pos - 12):pos]
+            body_color = _color_of(head, "")
+            if body_color:
+                break
+    if not body_color:
+        body_color = _color_of(body, "") or _color_of(text, "#c9855a")
+
+    # 背景色：明确说了「背景」就取背景后面的颜色词，否则跟主体拉开
+    bg = ""
+    for marker in ("背景", "底色", "背光"):
+        pos = body.find(marker)
+        if pos >= 0:
+            bg = _color_of(body[pos:], "")
+            break
+    if not bg:
+        # 没写背景就取一个和主体明显不同的深色，别让主体糊在背景里
+        bg = "#f2ece0" if _is_light(body_color) else "#1b2a4a"
+    if palette and len(palette) >= 2:
+        # 工作流给的配色优先（用户可能直接给了色板）
+        bg = palette[0] if _is_light(str(palette[0])) == _is_light(bg) else bg
+    # 主体和背景撞色（都是深蓝）时把主体提亮一档，否则整个主体糊在背景里
+    if body_color.lower() == bg.lower():
+        body_color = "#e8a0b8" if _is_light(bg) is False else "#8a5a3a"
+
+    decor = []
+    for word, tag in _SCENE_WORDS.items():
+        if word in text and tag not in decor:
+            decor.append(tag)
+    for word, tag in (("花", "flower"), ("帽", "hat"), ("笑", "happy"),
+                      ("开心", "happy")):
+        if word in text and tag not in decor:
+            decor.append(tag)
+
+    return {
+        "width": int(width),
+        "height": int(height),
+        "prompt": body[:400],
+        "bodyColor": body_color,
+        "bgColor": bg,
+        "fgColor": "#f7f3ea" if not _is_light(bg) else "#2b2233",
+        "decor": decor,
+        "flowerColor": _color_of(body[body.find("花") - 6:body.find("花") + 4], "#ffffff")
+        if "花" in body else "#ffffff",
+        # 主体大小：clawd 的 u 是「一个身体单位」，22 在 1920×1080 下只有
+        # 画面 1/6 宽（用户反馈"主体太小"）。按画布宽度换算，留出留白余量。
+        "unit": _subject_unit(width, text),
+        "cx": 0.5,
+        "cy": 0.72,
+    }
+
+
+def _is_light(hex_color: str) -> bool:
+    """判断颜色是不是浅色（决定前景用深还是浅）。"""
+    try:
+        h = str(hex_color).lstrip("#")
+        if len(h) == 3:
+            h = "".join(c * 2 for c in h)
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 150
+    except Exception:  # noqa: BLE001 - 解析不了就当深色
+        return False
 
 
 def render_image(
@@ -165,13 +352,8 @@ def render_image(
 
     scene_path = workspace / "src" / "scenes" / preview_render._SCENE_FILE
     scene_path.parent.mkdir(parents=True, exist_ok=True)
-    spec = {
-        "width": int(width),
-        "height": int(height),
-        "prompt": str(prompt or "")[:400],
-        "palette": (palette or ["#0f2a4a", "#f0b060"])[:2],
-        "subjectColor": "#f7f3ea",
-    }
+    spec = build_spec(prompt, style=style, palette=palette,
+                      width=width, height=height)
     scene_path.write_text(
         _SCENE_JS.replace("__SPEC__", json.dumps(spec, ensure_ascii=False)),
         encoding="utf-8")

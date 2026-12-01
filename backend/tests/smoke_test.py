@@ -3578,6 +3578,43 @@ def workflow_checks() -> None:
           all("images\\" not in a["url"] and ":" not in a["url"]
               for a in _img_stage.get("artifacts") or []))
 
+    # ---- 提示词要真的影响画面（以前场景脚本只读 palette，画什么都一样）----
+    _pink = image_engine.build_spec("一只粉色的 clawd，头顶戴一朵小白花，纯色浅粉背景")
+    _orange = image_engine.build_spec("一只橙色的 clawd，深蓝夜色，远处一颗星")
+    check("画图：提示词里的颜色变成主体色（粉色）",
+          _pink["bodyColor"] != _orange["bodyColor"], str(_pink["bodyColor"]))
+    check("画图：粉色解析成粉色系",
+          _pink["bodyColor"].lower() in ("#e8a0b8", "#e888a8", "#f0a888"),
+          _pink["bodyColor"])
+    check("画图：戴花 -> 画面里画花",
+          "flower" in _pink["decor"] and "flower" not in _orange["decor"],
+          f'{_pink["decor"]} vs {_orange["decor"]}')
+    check("画图：夜景 -> 画星星",
+          "stars" in _orange["decor"], str(_orange["decor"]))
+    check("画图：浅背景用深色前景（否则看不清）",
+          image_engine._is_light(_pink["bgColor"]) is True, _pink["bgColor"])
+    check("画图：深背景用浅色前景",
+          image_engine._is_light(_orange["bgColor"]) is False, _orange["bgColor"])
+    check("画图：主体和背景撞色时会拉开",
+          image_engine.build_spec("一只深蓝的 clawd，深蓝夜色")["bodyColor"]
+          != image_engine.build_spec("一只深蓝的 clawd，深蓝夜色")["bgColor"])
+
+    # 场景脚本必须读 SPEC，不能再写死颜色
+    _scene_src = image_engine._SCENE_JS
+    check("画图：场景脚本读 SPEC.bodyColor（不再写死橙色）",
+          "SPEC.bodyColor" in _scene_src, "场景脚本没读 bodyColor")
+    check("画图：场景脚本读 SPEC.decor（场景元素跟着提示词走）",
+          "SPEC.decor" in _scene_src)
+    check("画图：主体用 col/dk/lt 直接上色（tint 只混 55%，会被 feel 盖掉）",
+          "col: body" in _scene_src and "dk: shade(body" in _scene_src)
+
+    # 主体尺寸：22 在 1920 宽下太小，用户反馈过「主体太小」
+    check("画图：主体尺寸按画布宽度算",
+          image_engine._subject_unit(1920, "") >= 40,
+          str(image_engine._subject_unit(1920, "")))
+    check("画图：说「特写」时主体更大",
+          image_engine._subject_unit(1920, "特写") > image_engine._subject_unit(1920, ""))
+
     check("画图：注册了 image_generate 工具",
           "image_generate" in __import__("core.tools.protocol", fromlist=["x"]).names())
     _img_src = inspect.getsource(wf_executor._assemble_image)

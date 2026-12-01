@@ -2145,6 +2145,10 @@ body.resizing-task {
   gap: 10px;
   flex-wrap: wrap;
   margin: 8px 0;
+  /* .wf-current 是 column flex，子项默认 flex-shrink:1 会被压扁，
+     图片就叠到上方的文字上（用户看到「字体被图片遮挡」）。这里禁止压缩。 */
+  flex: 0 0 auto;
+  width: 100%;
 }
 
 .wf-artifact {
@@ -2155,8 +2159,18 @@ body.resizing-task {
   text-decoration: none;
 }
 
+/* 只有一张图时（出图任务）：铺满宽度，别缩成 240px 的小方块 */
+.wf-artifacts:has(> .wf-artifact:only-child) .wf-artifact {
+  width: 100%;
+  max-width: 560px;
+}
+
 .wf-artifact img {
   width: 100%;
+  /* 出图是 16:9，先按比例占位：图没加载完也不会塌成一条缝把下面的字顶上去 */
+  aspect-ratio: 16 / 9;
+  height: auto;
+  object-fit: cover;
   border-radius: 10px;
   border: 1px solid rgba(43, 34, 51, 0.16);
   background: #141824;
