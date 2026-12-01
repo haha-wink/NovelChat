@@ -97,6 +97,106 @@ def admin_digest(conversation_id: str, *, limit: int = 30) -> str:
     return db.working_memory_text(conversation_id, limit=limit, agent_id="admin")
 
 
+# ---------------------------------------------------------------------------
+# 检索（RAG）：子 Agent 没有初始记忆，靠这里按任务捞相关的几条
+# ---------------------------------------------------------------------------
+#: 太短/太常见的词不参与打分，否则「做」「一个」会把所有笔记都捞出来
+_STOP_WORDS = frozenset({
+    "做", "一个", "一下", "帮我", "这个", "那个", "然后", "以及", "现在",
+    "可以", "需要", "我们", "你们", "他们", "什么", "怎么", "为什么",
+})
+
+
+def _tokens(text: str) -> list[str]:
+    """粗分词：中文按 2 字滑窗，英文/数字按词。够用于工作记忆这种短笔记。"""
+    import re as _re
+
+    body = str(text or "").lower()
+    words = _re.findall(r"[a-z0-9_]{2,}", body)
+    cjk = _re.findall(r"[\u4e00-\u9fff]+", body)
+    for run in cjk:
+        if len(run) == 1:
+            continue
+        words.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return [word for word in words if word not in _STOP_WORDS]
+
+
+def search(
+    conversation_id: str,
+    query: str,
+    *,
+    limit: int = 8,
+    agent_id: Optional[str] = None,
+    recent: int = 1,
+) -> list[dict]:
+    """按相关度捞工作记忆。
+
+    ``recent`` 条最新的总是带上（不然刚做的决定会被漏掉），其余按词面重合
+    度排序——工作记忆是草稿纸，不值得上向量模型，词面匹配够快也够准。
+    默认只带 1 条：带太多会把无关话题一起塞给子 Agent。
+    """
+    rows = items(conversation_id, limit=MAX_ITEMS, agent_id=agent_id)
+    if not rows:
+        return []
+    if not str(query or "").strip():
+        return rows[:limit]
+
+    wanted = _tokens(query)
+    if not wanted:
+        return rows[:limit]
+
+    # rows 是新的在前
+    fresh = rows[:recent]
+    scored: list[tuple[float, int, dict]] = []
+    for index, row in enumerate(rows):
+        if index < recent:
+            continue
+        body = _tokens(row.get("content") or "")
+        if not body:
+            continue
+        hit = len(set(wanted) & set(body))
+        if not hit:
+            continue
+        # 归一化：命中词数 / 查询词数，再给新一点的笔记一点加权
+        score = hit / max(1, len(set(wanted)))
+        score += max(0.0, 0.15 - index * 0.005)
+        scored.append((score, index, row))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    picked = list(fresh)
+    seen = {id(row) for row in picked}
+    for _, _, row in scored:
+        if len(picked) >= limit:
+            break
+        if id(row) in seen:
+            continue
+        picked.append(row)
+        seen.add(id(row))
+    return picked[:limit]
+
+
+def recall(
+    conversation_id: str,
+    query: str,
+    *,
+    limit: int = 8,
+    agent_id: Optional[str] = None,
+    max_chars: int = 1200,
+) -> str:
+    """检索并拼成一段可直接塞进 prompt 的上下文。"""
+    picked = search(conversation_id, query, limit=limit, agent_id=agent_id)
+    if not picked:
+        return ""
+    lines = []
+    for row in picked:
+        kind = str(row.get("kind") or "note")
+        body = " ".join(str(row.get("content") or "").split())
+        if not body:
+            continue
+        lines.append(f"- [{kind}] {body[:200]}")
+    return "\n".join(lines)[:max_chars]
+
+
 def clear(conversation_id: str) -> int:
     return db.clear_working_memory(conversation_id)
 

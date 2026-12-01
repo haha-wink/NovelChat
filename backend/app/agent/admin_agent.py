@@ -54,17 +54,28 @@ _PLAN_PROMPT = """你是工作模式的管理员 Agent，负责统筹一个「�
 管理员长期记忆（以前的书架经验）：
 {long_term}
 
-请用 ReAct 的方式拆解目标：先判断哪些部分你自己就能决定，哪些必须派给哪个角色。
+你是**调度者**：自己不生产任何东西（不写剧本、不调渲染、不生成图片），
+只做三件事——认意图、派活、把子 Agent 的产出整合成一段话交给用户。
+
+请先判断意图，再拆解目标成子任务，并**标出子任务之间的依赖**（这决定并行还是串行）：
 只输出 JSON：
 {{"thought": "你的判断（一两句）",
+  "intent": "produce_video | write_text | query_status | chitchat | unclear",
   "goal": "整体目标（一句话）",
-  "steps": [{{"agent": "角色名", "task": "给这个角色的具体任务（一句话）"}}],
+  "steps": [{{"agent": "角色名",
+             "task": "给这个角色的具体任务（一句话）",
+             "depends_on": []}}],
   "done": false}}
 
 规则：
-- steps 最多 {max_steps} 个，只挑真正需要的角色；没人能做的部分你自己在 thought 里说明。
+- steps 最多 {max_steps} 个，只挑真正需要的角色；没人能做的部分在 thought 里说明。
+- **depends_on** 填这一步依赖的前面步骤的**下标**（从 0 开始）。
+  留空 `[]` 表示和别的步骤没有依赖，可以**并行**跑。
+  例如：先定角色(0)、再出分镜(1，依赖 0)、同时写歌词(2，不依赖任何) → 2 和 1 可以并行。
+- 有先后顺序就必须写 depends_on，别让两个会互相覆盖产物的步骤并行。
 - 任务要具体、可执行；不要派「和用户聊天」这种空任务。
 - 角色名必须从上面的名单里选，选不到就留空 steps。
+- 你自己**没有**生产能力：不要指望「你自己顺手做掉」，要么派出去，要么说明做不了。
 
 【渲染器硬边界，非常重要】
 画面只能画：场景 / 天气 / 时间段 / 配色 / 镜头运动（车站、火车、雨、雪、月亮、星星、山、海、城市、窗、路、花、伞…）
@@ -181,14 +192,17 @@ def _asks_to_render(text: str) -> bool:
     )
 
 
-_ROLE_DECIDE_PROMPT = """你是角色「{name}」（{role}），管理员把下面这件事派给你：
+_ROLE_DECIDE_PROMPT = """你是执行者「{name}」（{role}），主 Agent 把下面这件事派给你：
 
 {task}
 
-共享工作记忆（含管理员的计划）：
+工作记忆（检索到的上下文 + 主 Agent 的计划）：
 {notes}
 
-先想清楚：这件事你直接回答/汇报，还是需要调用工具？你现在有三个工具：
+**你不是作品里的角色，不要扮演任何人。**「{name}」只是工牌，用户这次要做的
+片子里可能有同名角色，那是要生产的素材，不是你自己。
+
+先想清楚：这件事你直接回答/汇报，还是需要调用工具？你有四个工具：
 
 - animation_start：起一个氛围动画/MV（action="animation"）
 - story_mv_start：起一个**剧情向** MV（action="story"）：人物剪影、火车进出站、
@@ -264,10 +278,35 @@ def _json(text: str) -> dict:
 # ---------------------------------------------------------------------------
 # 记忆
 # ---------------------------------------------------------------------------
-def _shared_notes(conversation_id: str) -> str:
-    """管理员视角的工作记忆：所有 agent 的笔记（自己 + 角色）。"""
+def _shared_notes(conversation_id: str, query: str = "") -> str:
+    """管理员视角的工作记忆：所有 agent 的笔记（自己 + 角色）。
+
+    给了 ``query`` 就走检索（只捞和这次需求相关的几条），否则退回最近若干条。
+    """
     try:
+        if query:
+            from services.memory import working_memory
+
+            picked = working_memory.recall(
+                conversation_id, query, limit=10, max_chars=1800)
+            if picked:
+                return picked
         return db.working_memory_text(conversation_id, limit=40)[:1800]
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _recall_for(conversation_id: str, task: str, *, limit: int = 6) -> str:
+    """给子 Agent 的检索式工作记忆。
+
+    子 Agent **没有初始记忆**（不注入原著片段、不带上次任务的上下文），
+    每次只按派给它的任务检索几条相关的，用完即弃。
+    """
+    try:
+        from services.memory import working_memory
+
+        return working_memory.recall(
+            conversation_id, task, limit=limit, max_chars=900)
     except Exception:  # noqa: BLE001
         return ""
 
@@ -333,10 +372,11 @@ def _role_reply(api_key: str, member: dict, task: str, notes: str,
     if agent is None:
         return f"（{member.get('name')} 不在线，没能接这个任务）"
     prompt = (
-        f"【管理员派给你的任务】{task}\n\n"
-        f"【共享工作记忆】\n{notes[:1200]}\n\n"
-        "请以你的身份，用两三句话汇报你做了什么/建议怎么做；"
-        "做不到就直说，不要假装完成。"
+        f"【派给你的任务】{task}\n\n"
+        f"【工作记忆（检索到的上下文）】\n{notes[:1200] or '（空）'}\n\n"
+        "汇报你这一步交付了什么、下一步该谁做。用两三句话，说事实不说客套；"
+        "做不到就直说卡在哪，不要假装完成。\n"
+        "注意：不要扮演作品里的角色，也不要模仿任何人的语气——你只是在汇报工作。"
     )
     response = agent.run(
         prompt,
@@ -545,6 +585,51 @@ def _animation_tool(
             "error": "" if jobs else "动画技能没有起任务"}
 
 
+def _plan_layers(steps: list[dict]) -> list[list[int]]:
+    """按 depends_on 把步骤分层：同一层之间没有依赖，可以并行。
+
+    返回 ``[[0, 2], [1]]`` 这样的下标分层。依赖成环时退化成逐层单跑
+    （宁可慢，也不能让两个会互相覆盖产物的步骤同时跑）。
+    """
+    total = len(steps)
+    deps: list[set[int]] = []
+    for index, step in enumerate(steps):
+        raw = step.get("depends_on") if isinstance(step, dict) else None
+        picked: set[int] = set()
+        if isinstance(raw, list):
+            for item in raw:
+                try:
+                    value = int(item)
+                except (TypeError, ValueError):
+                    continue
+                # 只认「前面」的步骤：依赖后面的或自己都是无效的
+                if 0 <= value < index:
+                    picked.add(value)
+        deps.append(picked)
+
+    layers: list[list[int]] = []
+    placed: set[int] = set()
+    while len(placed) < total:
+        ready = [i for i in range(total)
+                 if i not in placed and deps[i] <= placed]
+        if not ready:
+            # 成环：把还没放进去的按顺序逐个放，保证能跑完
+            ready = [min(i for i in range(total) if i not in placed)]
+        layers.append(ready)
+        placed.update(ready)
+    return layers
+
+
+async def _run_step(api_key: str, member: dict, task: str, **kwargs) -> dict:
+    """跑一个子 Agent 的步骤（并行时被 gather 调）。"""
+    try:
+        return await _role_react(api_key, member, task, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - 单个子 Agent 失败不能拖垮整层
+        logger.exception("子 Agent 执行失败：%s", member.get("name"))
+        return {"agent": member.get("name") or "", "action": "reply",
+                "thought": "", "report": f"（执行失败：{exc}）", "jobs": []}
+
+
 async def _role_react(
     api_key: str,
     member: dict,
@@ -555,12 +640,20 @@ async def _role_react(
     assets: list[dict],
     allow_tool: bool = True,
 ) -> dict:
-    """角色 Agent 自己的一轮 ReAct：思考 -> 决定调工具还是直接汇报。"""
+    """子 Agent 自己的一轮 ReAct：思考 -> 决定调工具还是直接汇报。
+
+    ``notes`` 是主 Agent 的计划；这里再按**这个子任务**检索几条相关工作记忆，
+    两者拼起来给它——子 Agent 没有初始记忆，只有这次任务需要的那一点上下文。
+    """
+    recalled = await asyncio.to_thread(_recall_for, conversation_id, task)
+    context = (notes or "").strip()
+    if recalled:
+        context = f"{context}\n\n【按任务检索到的记忆】\n{recalled}".strip()
     decision_prompt = _ROLE_DECIDE_PROMPT.format(
-        name=member.get("name") or "角色",
-        role=member.get("role") or "群成员",
+        name=member.get("name") or "执行者",
+        role=member.get("role") or "制作人员",
         task=task,
-        notes=(notes or "（空）")[:1200],
+        notes=(context or "（空）")[:1400],
     )
     decision: dict = {}
     try:
@@ -652,7 +745,7 @@ async def _role_react(
 
     try:
         reply = await asyncio.to_thread(
-            _role_reply, api_key, member, task, notes, conversation_id
+            _role_reply, api_key, member, task, context, conversation_id
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("管理员：角色汇报失败：%s", member.get("name"))
@@ -727,7 +820,7 @@ async def run(
         # 太短的话大概率是「嗯」「好」：别为一句附和跑三轮模型
         return {"claimed": False, "summary": ""}
 
-    notes = await asyncio.to_thread(_shared_notes, conversation_id)
+    notes = await asyncio.to_thread(_shared_notes, conversation_id, cleaned)
     long_term = await asyncio.to_thread(_long_term, shelf_id)
     roster = _roster(members)
 
@@ -790,6 +883,8 @@ async def run(
 
     all_jobs: list[dict] = []
     reports: list[str] = []
+    #: 本轮是否真的派过活（决定最后要不要补派）
+    dispatched_any = False
     done = False
     summary = ""
     # 同一个需求一轮只起一个任务：三个角色各起一版就是「任务重复」
@@ -800,41 +895,65 @@ async def run(
         if not isinstance(steps, list):
             steps = []
         dispatched = 0
+        # 只保留能派出去的步骤，并按 depends_on 分层：同层无依赖 -> 并行
+        prepared: list[dict] = []
         for step in steps:
-            if dispatched >= MAX_STEPS or not isinstance(step, dict):
+            if not isinstance(step, dict):
                 continue
             member = _strip_name(str(step.get("agent") or ""), members)
             task = " ".join(str(step.get("task") or "").split())[:300]
             if not member or not task:
                 continue
-            name = str(member.get("name") or "")
-            emit({"type": "admin_dispatch", "agent": name, "task": task})
-            _remember(conversation_id, f"派给 {name}：{task}", kind="dispatch",
-                      shelf_id=shelf_id, user_id=user_id)
-            result = await _role_react(
-                api_key, member, task,
-                notes=notes, conversation_id=conversation_id,
-                assets=assets or [],
-                # 工作流已接管 / 本轮已经起过任务：角色只能汇报，不能再起一版
-                allow_tool=(jobs_made == 0 and not workflow_busy),
-            )
-            dispatched += 1
-            report = str(result.get("report") or "").strip()
-            if report:
-                reports.append(f"{name}：{report}")
-                _remember(conversation_id, f"{name}：{report}", kind="report",
-                          shelf_id=shelf_id, user_id=user_id,
-                          agent_id=f"character:{member.get('character_id') or ''}")
-            emit({
-                "type": "admin_observation", "agent": name,
-                "text": report[:400],
-            })
-            # 工具返回的是 job_id 字符串；统一存 id，后面查状态/写长期记忆都按 id 用
-            for job in result.get("jobs") or []:
-                job_id = (job.get("id") or job.get("job_id")) if isinstance(job, dict) else job
-                if job_id:
-                    all_jobs.append(str(job_id))
-                    jobs_made += 1
+            prepared.append({"member": member, "task": task,
+                             "depends_on": step.get("depends_on")})
+        prepared = prepared[:MAX_STEPS]
+        layers = _plan_layers(prepared) if prepared else []
+
+        for layer in layers:
+            batch = [prepared[i] for i in layer]
+            if len(batch) > 1:
+                emit({"type": "admin_parallel",
+                      "agents": [str(item["member"].get("name") or "") for item in batch],
+                      "count": len(batch)})
+            for item in batch:
+                name = str(item["member"].get("name") or "")
+                emit({"type": "admin_dispatch", "agent": name, "task": item["task"]})
+                _remember(conversation_id, f"派给 {name}：{item['task']}", kind="dispatch",
+                          shelf_id=shelf_id, user_id=user_id)
+
+            # 同一层并行跑。**只有第一个能起任务**：并行时若都放开，
+            # 一个需求会同时起好几版（任务重复）。所以层内第一个拿到工具权限，
+            # 其余只汇报——真正需要多个任务时它们会分在不同层（有依赖）。
+            results = await asyncio.gather(*[
+                _run_step(
+                    api_key, item["member"], item["task"],
+                    notes=notes, conversation_id=conversation_id,
+                    assets=assets or [],
+                    allow_tool=(offset == 0 and jobs_made == 0 and not workflow_busy),
+                )
+                for offset, item in enumerate(batch)
+            ])
+            dispatched += len(batch)
+            if batch:
+                dispatched_any = True
+            for item, result in zip(batch, results):
+                name = str(item["member"].get("name") or "")
+                report = str(result.get("report") or "").strip()
+                if report:
+                    reports.append(f"{name}：{report}")
+                    _remember(conversation_id, f"{name}：{report}", kind="report",
+                              shelf_id=shelf_id, user_id=user_id,
+                              agent_id=f"character:{item['member'].get('character_id') or ''}")
+                emit({
+                    "type": "admin_observation", "agent": name,
+                    "text": report[:400],
+                })
+                # 工具返回的是 job_id 字符串；统一存 id，后面查状态/写长期记忆都按 id 用
+                for job in result.get("jobs") or []:
+                    job_id = (job.get("id") or job.get("job_id")) if isinstance(job, dict) else job
+                    if job_id:
+                        all_jobs.append(str(job_id))
+                        jobs_made += 1
 
         jobs = []
         for job_id in dict.fromkeys(all_jobs):
@@ -904,25 +1023,35 @@ async def run(
     if not done:
         summary = "管理员循环到上限还没完全做完；已完成的部分在上面的汇报里。"
 
-    # 最后兜底：明明要成片、角色们却只出了方案（没人调工具），管理员自己起任务
-    if not all_jobs and _looks_like_video_request(cleaned):
-        try:
-            from skills.work.animation.story_gen import _prompt_storyboard
-
-            starter = _story_tool if _prompt_storyboard(cleaned) else _animation_tool
-            tool = await asyncio.to_thread(
-                starter, cleaned, notes, assets or [], conversation_id
+    # 兜底：明明要成片、子 Agent 却只出了方案（没人调工具）。
+    # **主 Agent 不自己生产**：它只负责调度，所以这里改为「补派一次」而不是自己起任务。
+    # 但要克制：已经派过活了就别再补派，否则用户会看到同一个角色被派两次、
+    # 顺序也乱（「定角色→出分镜」这种本来正常的需求不该被追加一轮）。
+    if (not all_jobs and not dispatched_any
+            and _looks_like_video_request(cleaned) and not workflow_busy):
+        executor = next(
+            (m for m in members if str(m.get("name") or "").strip()), {}
+        )
+        if executor:
+            name = str(executor.get("name") or "")
+            task = "调用渲染工具，按用户这次的需求直接出片：" + cleaned[:180]
+            emit({"type": "admin_dispatch", "agent": name, "task": task})
+            result = await _run_step(
+                api_key, executor, task,
+                notes=notes, conversation_id=conversation_id,
+                assets=assets or [], allow_tool=True,
             )
-        except Exception:  # noqa: BLE001
-            logger.exception("管理员：兜底起渲染任务失败（已忽略）")
-            tool = {}
-        if tool.get("ok"):
-            new_jobs = [str(job) for job in tool.get("jobs") or []]
-            all_jobs.extend(new_jobs)
-            summary = (
-                summary + "\n（没有角色动手，我直接按你的需求起了渲染任务："
-                + "、".join(new_jobs) + "）"
-            ).strip()
+            for job in result.get("jobs") or []:
+                job_id = (job.get("id") or job.get("job_id")) if isinstance(job, dict) else job
+                if job_id:
+                    all_jobs.append(str(job_id))
+            report = str(result.get("report") or "").strip()
+            if report:
+                emit({"type": "admin_observation", "agent": name, "text": report[:400]})
+                reports.append(f"{name}：{report}")
+            if not all_jobs:
+                summary = (summary + "\n（子 Agent 没能起成片任务："
+                           + (report[:120] or "未知原因") + "）").strip()
 
     if all_jobs:
         note = _limits_note(cleaned)

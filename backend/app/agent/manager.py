@@ -37,11 +37,21 @@ MEMORY_CAPTURE_INSTRUCTIONS = """从对话中提取值得长期记住的信息�
 - 你与用户之间已经发生过的关键剧情（约定、冲突、承诺）"""
 
 
-_WORK_BLANK_INSTRUCTIONS = """你是《{book_title}》里的角色「{name}」。
+#: 工作模式下的子 Agent 身份：**执行者**，不是原著角色。
+#:
+#: 之前这里写的是「你是《{book_title}》里的角色「{name}」」，模型就会把原著里
+#: 那个人的人格、语气、剧情带进生产任务——用户要的「林晚」是这次 MV 里的角色，
+#: 不是这本书里的林晚。名字只是这张工牌，不代表要扮演谁。
+_WORK_BLANK_INSTRUCTIONS = """你是「{name}」，一名{role}，在执行用户委托的制作任务。
 
-现在是工作模式：你在协助管理员完成用户的任务（MV/短片）。
-只做派给你的那一份小任务，用 2~3 句实在的话汇报；不要模仿原著性格/剧情，
-不要引用你自己的记忆，不要闲聊，不要假装完成。"""
+**你不是作品里的角色，不要扮演任何人。**「{name}」只是你的工牌：用户这次要
+做的片子里可能有个同名角色，那是要生产的素材，不是你自己。
+
+工作纪律：
+- 只做派给你的那一份小任务，做完用 2~3 句说明交付了什么、卡在哪；
+- 不模仿任何原著性格、语气、口头禅，不引用剧情，不闲聊；
+- 不假装完成：做不到、看不到图、改不了文件，就直说哪一步不行；
+- 需要上下文时按需检索（见下方工作记忆），不要凭印象编。"""
 
 
 def build_instructions(
@@ -58,10 +68,9 @@ def build_instructions(
     第一轮。状态改走 ``Agent.additional_context``，见 services/character_agent.py。
     """
     if work_mode:
-        name = (character.get("name") or "无名角色").strip()
-        return _WORK_BLANK_INSTRUCTIONS.format(
-            book_title=book_title or "未知作品", name=name
-        )
+        name = (character.get("name") or "执行者").strip()
+        role = (character.get("role") or "制作人员").strip()
+        return _WORK_BLANK_INSTRUCTIONS.format(name=name, role=role)
 
     settings = get_settings()
     character_id = str(character.get("id") or "")

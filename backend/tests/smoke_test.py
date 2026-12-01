@@ -1534,8 +1534,9 @@ def character_agent_checks() -> None:
     work = agent_manager.build_instructions(
         character=character, book_title="闭环书", user_name="读者", work_mode=True,
     )
-    check("闭环：工作模式指令是空白纪律模板",
-          "角色「沈砚」" in work and "工作模式" in work and "不要引用你自己的记忆" in work,
+    check("闭环：工作模式指令是执行者纪律模板（不再是原著角色）",
+          "「沈砚」" in work and "不要扮演" in work and "工牌" in work
+          and "不模仿任何原著" in work,
           work[:100])
     check("闭环：工作模式不带原著片段/样本/摘要",
           not any(t in work for t in ("记忆一", "记忆二", "说话样本", "原著片段记忆", "记忆摘要")),
@@ -3216,6 +3217,203 @@ def workflow_checks() -> None:
           str([item.get("id") for item in listed]))
     for item in (multi_a, multi_b):
         db.delete_work_flow(item["id"])
+
+    # ---- 第三步：主 Agent 调度 / 子 Agent 去人格化 / 工作记忆检索 ----
+    from agent import admin_agent
+    from agent import manager as agent_manager
+    from agent.admin_agent import _plan_layers
+    from services.memory import working_memory as wm
+
+    # 子 Agent 去人格化：工作模式不注入原著身份
+    work_instr = agent_manager.build_instructions(
+        character={"name": "路明非", "role": "主角"},
+        book_title="龙族", user_name="朋友", work_mode=True)
+    check("去人格化：工作模式不再自称作品角色",
+          "你是《" not in work_instr, work_instr[:60])
+    check("去人格化：明确禁止扮演",
+          "不要扮演" in work_instr and "工牌" in work_instr, work_instr[:80])
+    check("去人格化：不注入书名（避免把原著带进来）",
+          "龙族" not in work_instr, work_instr[:60])
+    check("去人格化：聊天模式仍保留角色设定（不受影响）",
+          "路明非" in agent_manager.build_instructions(
+              character={"name": "路明非", "id": "c1"},
+              book_title="龙族", user_name="朋友", work_mode=False))
+
+    # 并行/串行：按 depends_on 分层
+    check("编排：全独立 -> 一层并行",
+          _plan_layers([{"depends_on": []}, {"depends_on": []}]) == [[0, 1]])
+    check("编排：串行依赖 -> 逐层单跑",
+          _plan_layers([{"depends_on": []}, {"depends_on": [0]},
+                        {"depends_on": [1]}]) == [[0], [1], [2]])
+    check("编排：混合 -> 独立的和第一步同层并行",
+          _plan_layers([{"depends_on": []}, {"depends_on": [0]},
+                        {"depends_on": []}]) == [[0, 2], [1]])
+    check("编排：没有 depends_on 字段时按并行处理",
+          _plan_layers([{"task": "a"}, {"task": "b"}]) == [[0, 1]])
+    check("编排：依赖自己/后面的步骤被忽略（不会卡死）",
+          _plan_layers([{"depends_on": [1]}, {"depends_on": [0]}]) == [[0], [1]])
+    check("编排：成环也能跑完（不死循环）",
+          sum(len(layer) for layer in
+              _plan_layers([{"depends_on": []}, {"depends_on": [0, 2]},
+                            {"depends_on": [1]}])) == 3)
+
+    # 工作记忆检索（RAG）
+    rag_conv = "conv_rag_smoke"
+    wm.clear(rag_conv)
+    for body, kind in [
+        ("用户要求：车站分别的戏，雨夜", "note"),
+        ("派给 导演：定角色造型和配色", "dispatch"),
+        ("导演：角色用白裙和黑风衣，冷蓝色调", "report"),
+        ("配乐师：已确认 154 BPM，8 拍一句", "report"),
+    ]:
+        wm.remember(rag_conv, body, kind=kind)
+    hit = [row["content"] for row in wm.search(rag_conv, "配色", limit=3)]
+    check("工作记忆检索：按词面相关度捞（配色命中导演那条）",
+          any("配色" in body or "冷蓝色调" in body for body in hit), str(hit)[:120])
+    beat = [row["content"] for row in wm.search(rag_conv, "BPM 节拍", limit=3)]
+    check("工作记忆检索：BPM 能命中配乐那条",
+          any("BPM" in body for body in beat), str(beat)[:120])
+    check("工作记忆检索：recall 拼成可直接塞 prompt 的文本",
+          wm.recall(rag_conv, "配色", limit=2).startswith("- ["))
+    check("工作记忆检索：空查询退回最近几条",
+          len(wm.search(rag_conv, "", limit=2)) == 2)
+    check("工作记忆检索：无关查询不会返回空（至少有最新那条）",
+          len(wm.search(rag_conv, "完全无关的词xyz", limit=2)) >= 1)
+    wm.clear(rag_conv)
+
+    # 主 Agent 不再自己生产：源码里不该有「兜底直接起任务」
+    import inspect
+
+    from agent import admin_agent as admin_mod
+    admin_src = inspect.getsource(admin_mod.run)
+    check("纯调度：主 Agent 不再直接调渲染工具兜底",
+          "_story_tool if _prompt_storyboard" not in admin_src,
+          "还留着直接起任务的兜底")
+    check("纯调度：兜底改成补派给子 Agent",
+          "补派" in admin_src or "再派" in admin_src or "_run_step" in admin_src)
+    check("纯调度：计划里要求标依赖（并行/串行）",
+          "depends_on" in admin_mod._PLAN_PROMPT)
+    check("纯调度：计划里要求先认意图",
+          "intent" in admin_mod._PLAN_PROMPT)
+    check("纯调度：提示里说明自己不生产",
+          "自己不生产" in admin_mod._PLAN_PROMPT
+          or "没有**生产能力" in admin_mod._PLAN_PROMPT
+          or "没有生产能力" in admin_mod._PLAN_PROMPT)
+
+    # ---- 并行/串行真的在跑（不只是分层算法对） ----
+    import asyncio as _asyncio
+    import json as _json
+    import tempfile as _tempfile
+    import time as _time
+
+    par_settings = get_settings()
+    old_data_dir = par_settings.data_dir
+    par_settings.data_dir = _tempfile.mkdtemp(prefix="smoke-par-")
+    try:
+        db.init_db()
+        par_conv = db.create_conversation("shelf-par", "u", mode="work")
+        par_members = [{"character_id": "p1", "name": "甲"},
+                       {"character_id": "p2", "name": "乙"},
+                       {"character_id": "p3", "name": "丙"}]
+
+        def _par_llm(api_key, messages, json_mode=True, temperature=0.3):
+            prompt = messages[0]["content"]
+            if "拆解目标" in prompt or "调度者" in prompt:
+                return _json.dumps({
+                    "thought": "三件独立的事", "intent": "write_text", "goal": "出文案",
+                    "steps": [
+                        {"agent": "甲", "task": "写主歌", "depends_on": []},
+                        {"agent": "乙", "task": "写副歌", "depends_on": []},
+                        {"agent": "丙", "task": "写桥段", "depends_on": []},
+                    ], "done": False}, ensure_ascii=False)
+            if "判断整体目标" in prompt:
+                return _json.dumps({"done": True, "summary": "都写完了", "next": []},
+                                   ensure_ascii=False)
+            return "{}"
+
+        started: dict[str, float] = {}
+
+        def _par_role(api_key, member, task, notes, conv_id):
+            started[str(member.get("name"))] = _time.time()
+            _time.sleep(0.4)
+            return f"{member.get('name')} 写好了"
+
+        o_llm, o_role, o_tool = (admin_agent._llm, admin_agent._role_reply,
+                                 admin_agent._animation_tool)
+        admin_agent._llm = _par_llm
+        admin_agent._role_reply = _par_role
+        admin_agent._animation_tool = lambda *a, **k: {"ok": False, "jobs": [], "error": "no"}
+        par_events: list[dict] = []
+        try:
+            began = _time.time()
+            _asyncio.run(admin_agent.run(
+                api_key="k", shelf_id="shelf-par", conversation_id=par_conv["id"],
+                text="写三段文案：主歌、副歌、桥段", members=par_members,
+                emit=par_events.append, user_id="u"))
+            par_elapsed = _time.time() - began
+        finally:
+            admin_agent._llm, admin_agent._role_reply, admin_agent._animation_tool = (
+                o_llm, o_role, o_tool)
+
+        check("编排：三个独立步骤真的并行（总耗时接近单个而非三个相加）",
+              par_elapsed < 0.4 * 3 - 0.2, f"{par_elapsed:.2f}s")
+        spread = (max(started.values()) - min(started.values())) if len(started) >= 2 else 9
+        check("编排：并行的步骤几乎同时开始",
+              spread < 0.3, f"相差 {spread:.2f}s")
+        check("编排：发出 admin_parallel 事件（面板能显示并行）",
+              any(event.get("type") == "admin_parallel" for event in par_events),
+              str(par_events)[:160])
+    finally:
+        par_settings.data_dir = old_data_dir
+
+    # ---- 并行时也只能有一个角色起任务 ----
+    ser_settings = get_settings()
+    old_dir2 = ser_settings.data_dir
+    ser_settings.data_dir = _tempfile.mkdtemp(prefix="smoke-ser-")
+    try:
+        db.init_db()
+        ser_conv = db.create_conversation("shelf-ser", "u", mode="work")
+        ser_members = [{"character_id": "s1", "name": "丁"},
+                       {"character_id": "s2", "name": "戊"}]
+
+        def _ser_llm(api_key, messages, json_mode=True, temperature=0.3):
+            prompt = messages[0]["content"]
+            if "拆解目标" in prompt or "调度者" in prompt:
+                return _json.dumps({
+                    "thought": "先定角色再出分镜", "intent": "produce_video",
+                    "goal": "出分镜", "steps": [
+                        {"agent": "丁", "task": "定角色", "depends_on": []},
+                        {"agent": "戊", "task": "按角色出分镜", "depends_on": [0]},
+                    ], "done": False}, ensure_ascii=False)
+            if "判断整体目标" in prompt:
+                return _json.dumps({"done": True, "summary": "做完了", "next": []},
+                                   ensure_ascii=False)
+            return "{}"
+
+        order: list[str] = []
+
+        def _ser_role(api_key, member, task, notes, conv_id):
+            order.append(str(member.get("name")))
+            return "ok"
+
+        o2_llm, o2_role, o2_tool = (admin_agent._llm, admin_agent._role_reply,
+                                    admin_agent._animation_tool)
+        admin_agent._llm = _ser_llm
+        admin_agent._role_reply = _ser_role
+        admin_agent._animation_tool = lambda *a, **k: {"ok": False, "jobs": [], "error": "no"}
+        try:
+            _asyncio.run(admin_agent.run(
+                api_key="k", shelf_id="shelf-ser", conversation_id=ser_conv["id"],
+                text="先定角色再出分镜", members=ser_members,
+                emit=lambda e: None, user_id="u"))
+        finally:
+            admin_agent._llm, admin_agent._role_reply, admin_agent._animation_tool = (
+                o2_llm, o2_role, o2_tool)
+
+        check("编排：有依赖时严格按顺序，且不会重复派",
+              order == ["丁", "戊"], str(order))
+    finally:
+        ser_settings.data_dir = old_dir2
 
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
@@ -8442,7 +8640,7 @@ def admin_agent_checks() -> None:
 
         def fake_llm(api_key, messages, json_mode=True, temperature=0.3):
             prompt = messages[0]["content"]
-            if "拆解目标" in prompt:
+            if "拆解目标" in prompt or "调度者" in prompt:
                 calls["plan"] += 1
                 return json.dumps({
                     "thought": "让阿宁先做",
