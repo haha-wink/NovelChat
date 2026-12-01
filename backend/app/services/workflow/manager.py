@@ -31,8 +31,25 @@ _RUNNING: set[str] = set()
 _LOCK = threading.Lock()
 
 #: 认作「要做 MV/成片」的需求关键词
-_MV_HINTS = ("MV", "mv", "音乐视频", "歌词", "分镜", "成片", "mv ", "动画", "短片", "视频", "电影",
-             "歌曲", "配乐", "音频", "lrc", "LRC", "BPM", "bpm")
+#: 用户「要一个产出物」的意图词。
+#:
+#: 以前只认 MV/视频，所以「帮我画一个 clawd」这种画图需求根本不进工作流，
+#: 管理员只好硬派给角色，角色又没有工具权限，最后什么也没产出。
+#: 判断标准应该是**要不要交付一个看得见的东西**，不是只有视频才算。
+_PRODUCE_HINTS = (
+    # 视频 / MV
+    "MV", "mv", "音乐视频", "歌词", "分镜", "成片", "动画", "短片", "视频", "电影",
+    "歌曲", "配乐", "音频", "lrc", "LRC", "BPM", "bpm",
+    # 图片 / 画面
+    "画一", "画个", "画张", "画幅", "画一个", "画一张", "帮我画", "给画", "画一下",
+    "绘制", "生成图", "出图", "做图", "一张图", "图片", "插画", "立绘", "海报",
+    "封面", "头像", "壁纸", "表情包", "配图", "抠图", "改图",
+    # 通用产出动词
+    "渲染", "生成", "做一段", "做一个", "做一版", "出一版", "出片",
+)
+
+#: 兼容旧名字（别处还在 import _MV_HINTS）
+_MV_HINTS = _PRODUCE_HINTS
 
 #: 审核指令
 _APPROVE = ("通过", "可以", "继续", "下一步", "没问题", "ok", "OK", "确认", "准了", "行")
@@ -47,8 +64,67 @@ _JUMP_WORDS = {
 
 
 def looks_like_mv(text: str) -> bool:
+    """这句话是不是在要一个**产出物**（视频/动画/图片/成片…）。
+
+    名字保留 ``looks_like_mv`` 是为了不改所有调用方，但语义已经是「要不要
+    交付看得见的东西」——画一张图也算，不能只认 MV。
+    """
     body = str(text or "")
-    return any(hint in body for hint in _MV_HINTS)
+    if not body.strip():
+        return False
+    return any(hint in body for hint in _PRODUCE_HINTS)
+
+
+#: 只要文字、不要画面的需求：这类交给写作技能，别开工作流面板。
+#: 「帮我写一段歌词」和「帮我做一支 MV」是两件事，前者不需要逐环节审核画面。
+_TEXT_ONLY_HINTS = (
+    "写一段", "写一首", "写个", "写一个", "写份", "写篇", "帮我写", "起草",
+    "改一下这段", "润色", "扩写", "缩写", "总结", "大纲", "文案", "台词",
+    "剧本", "对白", "旁白", "周报", "邮件", "说明",
+)
+
+#: 明确要「画面/成片」的词：和 _TEXT_ONLY_HINTS 同时出现时，画面优先
+_VISUAL_HINTS = (
+    "MV", "mv", "视频", "动画", "成片", "短片", "画面", "分镜", "图", "插画",
+    "海报", "封面", "立绘", "渲染", "画",
+)
+
+
+def needs_visual(text: str) -> bool:
+    """这句需求要不要交付「看得见的画面」。
+
+    用来决定「开工作流面板逐环节审核」还是「直接交给写作技能出文字」：
+    纯文字需求开面板反而累赘，用户要的是一段能读的东西。
+    """
+    body = str(text or "")
+    if not body.strip():
+        return False
+    if any(hint in body for hint in _VISUAL_HINTS):
+        return True
+    # 只有文字线索、没有画面线索 -> 不用面板
+    if any(hint in body for hint in _TEXT_ONLY_HINTS):
+        return False
+    return False
+
+
+#: 只要一张图（不要成片）的需求词
+_IMAGE_HINTS = (
+    "画一", "画个", "画张", "画一个", "画一张", "帮我画", "给画", "画一下",
+    "绘制", "生成图", "出图", "做图", "一张图", "图片", "插画", "立绘",
+    "海报", "封面", "头像", "壁纸", "表情包", "配图", "改图", "抠图",
+)
+
+#: 出现这些说明要的是会动的东西，不是单张图
+_MOTION_HINTS = ("MV", "mv", "视频", "动画", "成片", "短片", "渲染成片", "一段",
+                 "镜头", "分镜", "歌词", "配乐", "BPM", "bpm")
+
+
+def _is_image_request(text: str) -> bool:
+    """只要一张静态图（不要成片）：走精简环节，不要求分镜/时间轴。"""
+    body = str(text or "")
+    if not any(hint in body for hint in _IMAGE_HINTS):
+        return False
+    return not any(hint in body for hint in _MOTION_HINTS)
 
 
 def _now() -> str:
@@ -107,6 +183,22 @@ def latest(conversation_id: str) -> Optional[dict]:
 _TEXT_FIELDS = ("text", "script", "content", "markdown", "body", "copy",
                 "script_text", "lyrics_text", "draft", "prose")
 
+#: 结构化产物 → 可读条目。顺序就是面板里的显示顺序。
+_FIELD_LABELS: tuple[tuple[str, str], ...] = (
+    ("subject", "主体"),
+    ("scene", "场景"),
+    ("composition", "构图"),
+    ("style", "风格"),
+    ("palette", "配色"),
+    ("world", "世界"),
+    ("motif", "母题"),
+    ("emotional_arc", "情绪线"),
+    ("opening", "开场"),
+    ("ending", "结尾"),
+    ("constraints", "硬约束"),
+    ("cannot_do", "做不到"),
+)
+
 
 def stage_text(data: dict) -> str:
     """从环节产物里取出「给人看的正文」。
@@ -127,7 +219,19 @@ def stage_text(data: dict) -> str:
             value = inner.get(key)
             if isinstance(value, str) and value.strip():
                 return value.strip()
-    return ""
+    # 结构化产物（单图的 subject/scene/composition、设计的 style/sets…）：
+    # 没有一大段正文，但用户要能一眼读懂这一步交付了什么，所以拼成条目式正文。
+    lines: list[str] = []
+    for key, label in _FIELD_LABELS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            lines.append(f"{label}：{value.strip()}")
+        elif isinstance(value, list):
+            items = [str(item).strip() for item in value
+                     if isinstance(item, (str, int, float)) and str(item).strip()]
+            if items:
+                lines.append(f"{label}：{'、'.join(items)}")
+    return "\n".join(lines)
 
 
 def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
@@ -196,12 +300,13 @@ def start(
     走 LangGraph：跑完首环节后在审核点 ``interrupt`` 停住，状态存 checkpoint。
     首环节比较慢（要调模型），所以放后台线程跑，面板轮询看进度。
     """
-    stages = stage_defs.default_stages("mv")
+    kind = "image" if _is_image_request(text) else "mv"
+    stages = stage_defs.default_stages(kind)
     flow = db.create_work_flow(
         conversation_id=conversation_id,
         shelf_id=shelf_id,
         user_id=user_id,
-        kind="mv",
+        kind=kind,
         title=_title(text),
         task=text,
         stages=stages,
@@ -271,7 +376,12 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
     stage["review"] = {"decision": "", "note": str(note or "")[:800], "at": ""}
     # 首环节的方案里如果给了环节拆分建议，先应用，让用户在审核时看到可调整的环节表
     if stage_key == "outline":
-        plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
+        # 单图需求不让模型改环节表：它只会照 MV 模板拆出「关键帧绘制/动效合成」
+        # 这些出片才要的环节，用户点五遍审核只为拿一张图。
+        if str(flow.get("kind") or "") == "image":
+            plan = None
+        else:
+            plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
         if plan:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=0,
@@ -332,7 +442,12 @@ def _run_stage_sync(flow_id: str, stage_key: str, *, note: str = "") -> None:
     stage["review"] = {"decision": "", "note": str(note or "")[:800], "at": ""}
     # 首环节给了环节拆分建议：先应用，让用户审核时看到可调整的环节表
     if stage_key == "outline":
-        plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
+        # 单图需求不让模型改环节表：它只会照 MV 模板拆出「关键帧绘制/动效合成」
+        # 这些出片才要的环节，用户点五遍审核只为拿一张图。
+        if str(flow.get("kind") or "") == "image":
+            plan = None
+        else:
+            plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
         if plan:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=0,

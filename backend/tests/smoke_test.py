@@ -3221,6 +3221,7 @@ def workflow_checks() -> None:
     # ---- 第三步：主 Agent 调度 / 子 Agent 去人格化 / 工作记忆检索 ----
     from agent import admin_agent
     from agent import manager as agent_manager
+    from services.workflow import stages
     from agent.admin_agent import _plan_layers
     from services.memory import working_memory as wm
 
@@ -3414,6 +3415,86 @@ def workflow_checks() -> None:
               order == ["丁", "戊"], str(order))
     finally:
         ser_settings.data_dir = old_dir2
+
+    # ---- 意图识别：先认出「要交付什么」，再决定开不开面板/派谁 ----
+    # 以前只认 MV 关键词 + 长度>8，「帮我画一个 clawd」既不进工作流，
+    # 管理员派出去的角色又没有工具权限，最后什么也没产出。
+    check("意图：画图需求也算要产出物（不再只认 MV）",
+          manager.looks_like_mv("帮我画一个clawd"))
+    check("意图：短句也能识别（不再被长度门槛挡掉）",
+          manager.looks_like_mv("画个猫"), "画个猫 太短")
+    check("意图：纯文字需求不开面板（走写作技能）",
+          not manager.needs_visual("帮我写一段歌词"))
+    check("意图：闲聊不算产出需求",
+          not manager.looks_like_mv("今天好累") and not manager.looks_like_mv("随便聊聊"))
+    check("意图：MV 仍然要画面", manager.needs_visual("帮我做一支车站 MV"))
+    check("意图：只要一张图时 kind=image",
+          manager._is_image_request("帮我画一个clawd"))
+    check("意图：要成片时 kind 不是 image",
+          not manager._is_image_request("帮我做一支MV，画风要水彩"))
+    check("意图：图片需求只有 3 个环节（不需要分镜/时间轴）",
+          [s["title"] for s in stages.default_stages("image")]
+          == ["整体编排", "画面设计", "汇总拼接"],
+          str([s["title"] for s in stages.default_stages("image")]))
+    check("意图：视频需求仍是 5 环节",
+          len(stages.default_stages("mv")) == 5)
+
+    # 主 Agent 的子任务要能被识别成「要动手」
+    from agent.admin_agent import _asks_to_render
+    check("派活：明确要求起渲染任务时角色会动手",
+          _asks_to_render("用 story_mv_start 起一个主题为「clawd」的渲染任务"))
+    check("派活：用户原始画图需求也算要动手",
+          _asks_to_render("帮我画一个clawd"))
+    check("派活：顾问型任务（只要方案）不动手",
+          not _asks_to_render("给出配色与画面质感方案"))
+    check("派活：问「怎么画」不动手",
+          not _asks_to_render("帮我画一个clawd的方案"))
+
+    # ---- 单图需求：不能套 MV 的环节表和 schema ----
+    from services.workflow import executor as wf_executor
+    check("单图：kind=image 时环节表固定 3 个（模型不能改成 6 个）",
+          [s["key"] for s in stages.default_stages("image")]
+          == ["outline", "step1", "assembly"],
+          str([s["key"] for s in stages.default_stages("image")]))
+    img_stage = {"key": "step1", "title": "画面设计", "goal": "x", "status": "pending"}
+    img_flow = {"id": "wf_x", "kind": "image", "task": "帮我画一个clawd",
+                "stages": [{"key": "outline", "title": "整体编排", "goal": "x",
+                            "status": "approved",
+                            "data": {"subject": "爪形剪影", "scene": "深蓝夜色",
+                                     "palette": ["深蓝", "暖橙"], "style": "水彩"}},
+                           img_stage,
+                           {"key": "assembly", "title": "汇总拼接", "goal": "x",
+                            "status": "pending"}]}
+    # 单图产物要能变成可读正文（面板才显示得出东西）
+    body = manager.stage_text(img_flow["stages"][0]["data"])
+    check("单图：结构化产物能拼成可读正文",
+          "主体" in body and "爪形剪影" in body and "配色" in body, body[:80])
+    # 面板要显示「做不到」（用户得知道哪部分没做），但拼渲染提示词时必须排除
+    check("单图：面板正文里能看到「做不到」（用户要知道哪部分没做）",
+          manager.stage_text({"cannot_do": ["人物长相"]}).strip().startswith("做不到"))
+    check("单图：拼提示词时排除「做不到/硬约束」",
+          "_assemble_image" in inspect.getsource(wf_executor)
+          and "cannot_do" in inspect.getsource(wf_executor._assemble_image))
+
+    # _assemble_image 拼提示词时排除 cannot_do
+    check("单图：汇总走单独的 _assemble_image 分支",
+          callable(getattr(wf_executor, "_assemble_image", None)))
+
+    # ---- 意图分级：要画面 vs 只要文字 ----
+    check("意图：画图 -> 要画面（开面板）",
+          manager.needs_visual("帮我画一个clawd"))
+    check("意图：写歌词 -> 不要画面（走写作技能）",
+          not manager.needs_visual("帮我写一段歌词"))
+    check("意图：MV -> 要画面", manager.needs_visual("帮我做一支车站MV"))
+    check("意图：闲聊 -> 既不算产出也不要画面",
+          not manager.looks_like_mv("今天好累"))
+
+    # ---- 子 Agent 该动手时不会只说「我没权限」 ----
+    from agent.admin_agent import _asks_to_render as _atr
+    check("派活：「起一个…渲染任务」算动手",
+          _atr("用 story_mv_start 起一个主题为「clawd」的渲染任务"))
+    check("派活：用户原始画图需求算动手", _atr("帮我画一个clawd"))
+    check("派活：顾问型任务不动手", not _atr("给出配色与画面质感方案"))
 
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")

@@ -269,7 +269,7 @@ async def prepare_node(state: GroupState) -> dict:
                 workflow_reply = str(command.get("reply") or "")
                 workflow_flow = command.get("flow")
             elif (workflow_manager.looks_like_mv(text)
-                  and len(" ".join(text.split())) > 8
+                  and workflow_manager.needs_visual(text)
                   and workflow_manager.active(conversation_id) is None):
                 started = await asyncio.to_thread(
                     functools.partial(

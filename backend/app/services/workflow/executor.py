@@ -37,6 +37,16 @@ _SCHEMAS = {
   "cannot_do": ["渲染器做不到、需要用户决定的点"],
   "stages": [{"title": "环节名", "goal": "这个环节要交付什么"}]
 }""",
+    # 单图需求：要的是「一张画得出来的画面」，不是世界观+角色+母题那套
+    "outline_image": """{
+  "subject": "画面主体是什么（例如：一只 clawd 的爪形剪影）",
+  "scene": "在哪、什么时间/天气（例如：深蓝夜色，远处一颗星）",
+  "palette": ["深蓝", "暖橙"],
+  "style": "风格（例如：水彩手绘）",
+  "composition": "构图：主体位置、留白、景深（例如：主体居中偏下，上方大面积留白）",
+  "constraints": ["必须满足的硬约束"],
+  "cannot_do": ["画不出来、需要用户决定的点"]
+}""",
     "design": """{
   "style": "风格键（watercolor|ink|pixel|neon|film|noir|pastel|anime|sunset 之一）",
   "palette": ["主色", "辅色", "点缀色"],
@@ -220,7 +230,23 @@ def _prior(flow: dict, current_index: int) -> str:
     return "\n\n".join(chunks)
 
 
-def _system_prompt() -> str:
+#: 单图需求的系统提示：不要提「整片/背景锁定/角色调度」，那些是视频才有的概念。
+#: 之前不分 kind 共用一套，模型就照抄 MV 模板，把「发间小花」「5 环节」「情绪线」
+#: 这些塞进一张图的硬约束里，用户看到的东西全跑偏了。
+_IMAGE_SYSTEM_PROMPT = (
+    "你是 NovelChat 工作模式里的画面设计/出图统筹。用户要的是**一张静态画面**，不是视频。"
+    "你只输出严格 JSON，不要解释。做不到的部分如实写进 cannot_do，不要编造能力。"
+    "描述要落在「画得出来的东西」上：主体、位置、时间/天气、配色、构图、风格。"
+    "不要写剧情、镜头运动、时间轴、配乐、角色调度——一张图没有这些。"
+    "也不要提「母题贯穿」「情绪线」「首尾呼应」「环节方案/默认几个环节」："
+    "这些是多画面叙事的概念，单张图用不上，写进 cannot_do 只会让用户困惑。"
+    "cannot_do 只写**这张图本身**画不出来的东西（例如「具体物种未定」）。"
+)
+
+
+def _system_prompt(flow: Optional[dict] = None) -> str:
+    if str((flow or {}).get("kind") or "") == "image":
+        return _IMAGE_SYSTEM_PROMPT
     return (
         "你是 NovelChat 工作模式里的动画导演/统筹。用户要的是一支可渲染的 MV/短片。"
         "你只输出严格 JSON，不要解释。做不到的部分要如实写进 cannot_do，不要编造能力。"
@@ -245,7 +271,10 @@ def _task_context(flow: dict, stage_key: str, note: str) -> str:
                 kinds.append(f"{kind}：{name}")
         if kinds:
             parts.append("已上传素材（时间轴以 LRC/音频为准，不要再说没拿到）：" + "；".join(kinds))
-    roster = [str(m.get("name") or "") for m in _members(flow) if str(m.get("name") or "").strip()]
+    is_image = str(flow.get("kind") or "") == "image"
+    roster = ([] if is_image
+              else [str(m.get("name") or "") for m in _members(flow)
+                    if str(m.get("name") or "").strip()])
     if roster:
         parts.append(
             "群里的角色 Agent（角色名优先从这些真名里选，不要自己造「男主/女主」）："
@@ -338,6 +367,10 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
         return _assemble(flow)
 
     schema = _SCHEMAS.get(stage_key)
+    # 单图需求的首环节用「画面」schema：MV 那套（世界观/角色/母题）对它没意义，
+    # 模型会照抄模板，最后汇总时找不到能画的画面描述。
+    if stage_key == "outline" and str(flow.get("kind") or "") == "image":
+        schema = _SCHEMAS.get("outline_image") or schema
     if not schema:
         # 用户自定义环节（step1..N）：按环节标题/目标用通用执行器跑
         return _run_generic(flow, index, note)
@@ -347,12 +380,12 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
         f"请完成「{stages[index].get('title')}」这个环节：{stages[index].get('goal')}\n\n"
         f"严格按这个 JSON 结构输出（字段名不要改）：\n{schema}"
     )
-    if stage_key in _SCHEMAS:
+    if stage_key in _SCHEMAS and str(flow.get("kind") or "") != "image":
         user_prompt += (
             "\n注意：用户对流程/环节数量有反馈时，在 stages 里给出调整后的中间环节"
             "（不含「整体编排」和「汇总拼接」，1~8 个）；没有反馈就省略 stages，默认 5 环节。"
         )
-    payload = _llm_json(_system_prompt(), user_prompt)
+    payload = _llm_json(_system_prompt(flow), user_prompt)
     degraded = not bool(payload)
     if degraded:
         payload = _fallback(flow, stage_key)
@@ -445,7 +478,7 @@ def _run_generic(flow: dict, index: int, note: str) -> dict:
         f"{_task_context(flow, str(stage.get('key') or ''), note)}\n\n"
         f"请完成「{title}」这个环节：{goal}\n\n只输出 JSON：{schema}"
     )
-    payload = _llm_json(_system_prompt(), user_prompt)
+    payload = _llm_json(_system_prompt(flow), user_prompt)
     degraded = not bool(payload)
     if degraded:
         reason = _LAST_ERROR or "模型返回为空"
@@ -459,6 +492,11 @@ def _run_generic(flow: dict, index: int, note: str) -> dict:
 def _summarize(stage_key: str, data: dict) -> str:
     if stage_key not in _SCHEMAS:
         return str(data.get("summary") or data.get("text") or "")
+    # 单图版 outline：没有 world/cast，按画面字段拼
+    if stage_key == "outline" and "subject" in data:
+        palette = "、".join(str(c) for c in (data.get("palette") or [])[:4])
+        return (f"主体：{data.get('subject') or '—'}；场景：{data.get('scene') or '—'}；"
+                f"风格：{data.get('style') or '—'}" + (f"；配色：{palette}" if palette else ""))
     if stage_key == "outline":
         return (f"世界：{data.get('world') or '—'}；背景锁："
                 f"{(data.get('background_lock') or {}).get('set') or '—'}；"
@@ -482,6 +520,10 @@ def _summarize(stage_key: str, data: dict) -> str:
 def _assemble(flow: dict) -> dict:
     """汇总拼接：把通过的环节转成渲染任务（spec），交给 animation 引擎。"""
     from skills.work.animation import engine as animation_engine
+
+    # 单图需求：只要一张静态画面，不要求分镜/时间轴
+    if str(flow.get("kind") or "") == "image":
+        return _assemble_image(flow)
 
     spec = build_spec(flow)
     if not spec.get("storyboard", {}).get("rows"):
@@ -540,6 +582,80 @@ def _assemble(flow: dict) -> dict:
         "summary": (f"已开始渲染成片（任务 {job_id}），分镜 {len(spec['storyboard']['rows'])} 行、"
                     f"片长 {duration or '—'}s、风格 {style}。任务栏可以看试片/进度。"),
         "data": {"job_id": job_id, "duration": duration, "style": style},
+        "degraded": False,
+    }
+
+
+def _assemble_image(flow: dict) -> dict:
+    """单图汇总：把「画面设计」那一步的描述拼成一句提示词，渲一张图。
+
+    图片需求没有分镜和时间轴，走成片那套会卡在「没有分镜」上直接失败。
+    这里改成：用整体编排 + 画面设计的产物拼提示词，按 1 帧出图。
+    """
+    from skills.work.animation import engine as animation_engine
+
+    stages = flow.get("stages") or []
+    by_key = {str(item.get("key") or ""): item for item in stages}
+
+    def _data(key: str) -> dict:
+        stage = by_key.get(key) or {}
+        data = stage.get("data")
+        return data if isinstance(data, dict) else {}
+
+    outline = _data("outline")
+    design = _data("design") or {}
+    # 自定义环节（step1..N）里第一个带描述的，当作画面设计
+    picture = design
+    if not picture:
+        for stage in stages:
+            key = str(stage.get("key") or "")
+            if key in ("outline", "assembly") or not key.startswith("step"):
+                continue
+            data = stage.get("data")
+            if isinstance(data, dict) and data:
+                picture = data
+                break
+
+    bits: list[str] = []
+    for source in (outline, picture):
+        for field in ("subject", "scene", "composition", "style",
+                      "summary", "text", "prompt", "description"):
+            value = source.get(field)
+            if isinstance(value, str) and value.strip():
+                bits.append(value.strip())
+        for field in ("palette", "elements", "props"):
+            value = source.get(field)
+            if isinstance(value, list):
+                bits.extend(str(item) for item in value if str(item).strip())
+        # 明确排除「做不到」的条目：那些不该被画进提示词
+    for source in (outline, picture):
+        for field in ("cannot_do", "constraints"):
+            source.pop(field, None)
+    style = str(picture.get("style") or design.get("style") or "watercolor")
+    prompt = "，".join(dict.fromkeys(bits))[:600] or str(flow.get("task") or "")
+    if not prompt.strip():
+        return {"summary": "前序环节没有给出画面描述，没法出图（请驳回补一个画面设计环节）",
+                "data": {}, "degraded": True}
+
+    try:
+        job = animation_engine.create_job(
+            prompt,
+            style=style,
+            user_id=str(flow.get("user_id") or ""),
+            duration=1.0,
+            conversation_id=str(flow.get("conversation_id") or ""),
+            shelf_id=str(flow.get("shelf_id") or ""),
+            quality="standard",
+        )
+    except Exception as exc:  # noqa: BLE001 - 出图失败要让用户看到原因
+        logger.exception("单图渲染失败：%s", flow.get("id"))
+        return {"summary": f"出图任务没起来：{exc}", "data": {}, "degraded": True}
+
+    job_id = str((job or {}).get("id") or "")
+    return {
+        "summary": (f"已开始出图（任务 {job_id}），风格 {style}；"
+                    f"画面：{prompt[:120]}"),
+        "data": {"job_id": job_id, "kind": "image", "style": style, "prompt": prompt},
         "degraded": False,
     }
 

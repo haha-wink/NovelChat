@@ -62,8 +62,26 @@ def stage_goal(key: str) -> str:
     return _STAGE_META.get(key, {}).get("goal", "")
 
 
+#: 单图需求的默认中间环节：定画面（不要分镜/时间轴，出片才需要那些）
+_IMAGE_MIDDLE = [
+    {
+        "title": "画面设计",
+        "goal": (
+            "把需求翻译成一张能画出来的画面：主体是什么、在哪、什么时间/天气、"
+            "配色与风格、构图（主体位置/留白/景深）。只写画得出来的东西。"
+        ),
+    },
+]
+
+
 def default_stages(kind: str = "mv") -> list[dict]:
-    """新建工作流：默认 5 环节（整体编排 + 3 中间 + 汇总拼接）。"""
+    """新建工作流：默认 5 环节（整体编排 + 3 中间 + 汇总拼接）。
+
+    ``kind="image"`` 是「只要一张图」的需求：中间只留一个「画面设计」，
+    不需要分镜和时间轴——那些是出片才要的，硬加进去用户得点四遍审核。
+    """
+    if kind == "image":
+        return build_plan([dict(item) for item in _IMAGE_MIDDLE])
     if kind == "mv":
         return build_plan()
     return build_plan([])
