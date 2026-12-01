@@ -64,6 +64,31 @@ async def workflow_image(path: str = ""):
     return FileResponse(str(target), media_type=media)
 
 
+@router.delete("/workflow/{flow_id}")
+async def workflow_delete(flow_id: str):
+    """删掉一个工作流，**连同它生成的文件**（出图 / 渲染目录 / 检查点）。"""
+    from services.workflow import manager as manager_mod
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager_mod.remove, flow_id))
+    if not result.get("ok"):
+        raise HTTPException(status_code=404, detail=result.get("error") or "删除失败")
+    return result
+
+
+@router.post("/workflow/bulk-delete")
+async def workflow_bulk_delete(payload: dict):
+    """批量删除：``{"ids": ["wf_...", ...]}``。"""
+    from services.workflow import manager as manager_mod
+
+    ids = payload.get("ids") if isinstance(payload, dict) else None
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(status_code=400, detail="ids 必须是非空数组")
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager_mod.remove_many, [str(item) for item in ids]))
+    return result
+
+
 @router.get("/workflow/list")
 async def workflow_list(conversation_id: str = "", full: int = 0,
                         limit: int = 12) -> dict:

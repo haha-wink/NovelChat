@@ -263,6 +263,24 @@
           </span>
         </div>
 
+        <!-- 批量删除：删除即文件也删（工作流连同出图、渲染目录、检查点） -->
+        <div v-if="taskPanel.jobs.length" class="task-bulk">
+          <label class="task-bulk-all">
+            <input
+              type="checkbox"
+              :checked="allSelected"
+              @change="toggleSelectAll($event.target.checked)"
+            />
+            全选
+          </label>
+          <button
+            class="task-bulk-del"
+            :disabled="!selectedIds.length || taskPanel.busy === 'bulk'"
+            :title="selectedIds.length ? `删掉选中的 ${selectedIds.length} 个任务和它们的文件` : '先勾选要删的任务'"
+            @click="deleteSelected"
+          >删除选中{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
+        </div>
+
         <p v-if="taskPanel.error" class="error">{{ taskPanel.error }}</p>
         <p v-else-if="!taskPanel.jobs.length" class="conv-hint">
           这个对话还没有任务。工作模式下说一句要做什么，任务会出现在这里。
@@ -285,10 +303,22 @@
             >
               <!-- 工作流任务：出图/成片流程也是任务，任务栏要跟面板对齐 -->
               <div v-if="job.is_workflow" class="task-row">
+                <input
+                  type="checkbox"
+                  class="task-pick"
+                  :checked="selectedIds.includes(job.id)"
+                  @change="toggleSelect(job.id, $event.target.checked)"
+                />
                 <span class="task-title" :title="job.prompt || ''">
                   {{ job.prompt || '（没有描述）' }}
                 </span>
                 <span class="task-tag">{{ job.stage_done }}/{{ job.stage_total }}</span>
+                <button
+                  class="task-del"
+                  :disabled="taskPanel.busy === job.id"
+                  title="删除这个任务和它生成的文件"
+                  @click="deleteTask(job.id)"
+                >×</button>
               </div>
               <div v-if="job.is_workflow" class="task-meta">
                 <span class="task-stage" :class="{ waiting: job.status === 'awaiting_review' }">
@@ -634,6 +664,50 @@ const taskBuckets = computed(() => {
     { key: 'failed', label: '失败', jobs: failed }
   ].filter((bucket) => bucket.jobs.length)
 })
+
+//: 批量删除选中的任务 id（工作流任务和渲染任务共用一套勾选）
+const selectedIds = ref([])
+
+const allSelected = computed(
+  () => taskPanel.jobs.length > 0 && selectedIds.value.length === taskPanel.jobs.length
+)
+
+function toggleSelect(id, checked) {
+  const list = selectedIds.value.filter((item) => item !== id)
+  if (checked) list.push(id)
+  selectedIds.value = list
+}
+
+function toggleSelectAll(checked) {
+  selectedIds.value = checked ? taskPanel.jobs.map((job) => job.id) : []
+}
+
+async function deleteSelected() {
+  const ids = [...selectedIds.value]
+  if (!ids.length) return
+  taskPanel.busy = 'bulk'
+  taskPanel.error = ''
+  try {
+    // 工作流任务走批量接口（连文件一起删），渲染任务逐个走动画接口
+    const flowIds = ids.filter((id) => String(id).startsWith('wf_'))
+    const jobIds = ids.filter((id) => !String(id).startsWith('wf_'))
+    if (flowIds.length) {
+      await api('/api/workflow/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids: flowIds }),
+      })
+    }
+    for (const jobId of jobIds) {
+      await api(`/api/animation/${jobId}`, { method: 'DELETE' }).catch(() => null)
+    }
+    selectedIds.value = []
+    await loadTasks()
+  } catch (failure) {
+    taskPanel.error = failure.message
+  } finally {
+    taskPanel.busy = ''
+  }
+}
 
 //: 分镜/试片预览弹层：剧情 MV 渲全片前先让人看画面
 const review = ref({ open: false, job: null, text: '', stamp: Date.now(), note: '', busy: false })

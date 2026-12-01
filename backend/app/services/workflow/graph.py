@@ -296,6 +296,36 @@ def drop_graph(flow_id: str) -> None:
 # ---------------------------------------------------------------------------
 # 驱动
 # ---------------------------------------------------------------------------
+def forget(flow_id: str) -> None:
+    """清掉这个流程的图实例和检查点（删除任务时用）。
+
+    只删数据库记录的话，checkpoint 库里还留着它的状态，
+    下次同一个 id 被复用会接着旧状态跑。
+    """
+    thread = str(flow_id or "")
+    _ACTIVE_GRAPH.pop(thread, None)
+    # 直接按 thread_id 删表里的行：不碰 saver 的实例生命周期，
+    # 也不受「图正在别处用着」的影响。
+    try:
+        from core.config import get_settings
+
+        settings = get_settings()
+        path = Path(str(settings.memory_db_path)).parent / "workflow_checkpoints.db"
+        if not path.exists():
+            return
+        import sqlite3
+
+        conn = sqlite3.connect(str(path))
+        try:
+            conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread,))
+            conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 检查点删不掉不影响流程删除
+        logger.exception("工作流：删除检查点失败 %s", flow_id)
+
+
 def start(flow: dict, *, note: str = "") -> dict:
     """从头跑图：跑到第一个审核点停住。"""
     return _invoke(flow, input_state=_state_from(flow, note=note))

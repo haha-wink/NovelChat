@@ -17,11 +17,14 @@ from __future__ import annotations
 
 import logging
 import re
+import shutil
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 from core import database as db
+from core.config import get_settings
 from services.workflow import executor, stages as stage_defs
 
 logger = logging.getLogger(__name__)
@@ -968,6 +971,85 @@ def parse_review_command(text: str) -> Optional[dict]:
     if body in ("通过", "可以", "继续", "下一步", "OK", "ok"):
         return {"decision": "approve", "note": ""}
     return None
+
+
+def remove(flow_id: str) -> dict:
+    """删掉一个流程，**连它生成的文件一起删**。
+
+    用户要的是「删除即文件也删了」：只删数据库记录的话，
+    data/images 和任务目录里的产物会一直堆着，任务栏也清不干净。
+
+    返回 ``{ok, removed, files, error}``。
+    """
+    flow = get(flow_id)
+    if not flow:
+        return {"ok": False, "removed": 0, "files": [], "error": "没有这个流程"}
+
+    # 先把这一路产出的文件收集起来（出图 / 渲染目录 / 检查点）
+    files: list[str] = []
+    for stage in flow.get("stages") or []:
+        data = stage.get("data") or {}
+        for key in ("image", "video", "audio"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                files.append(value)
+        for item in data.get("images") or []:
+            text = str(item or "").strip()
+            if text:
+                files.append(text)
+        for job_id in data.get("jobs") or []:
+            files.extend(_job_files(str(job_id)))
+
+    removed: list[str] = []
+    for raw in dict.fromkeys(files):
+        path = Path(raw)
+        if not path.is_absolute():
+            path = get_settings().data_path / path
+        try:
+            if path.is_file():
+                path.unlink()
+                removed.append(str(path))
+            elif path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+                removed.append(str(path))
+        except Exception:  # noqa: BLE001 - 删不掉的文件不影响流程删除
+            logger.exception("工作流：删除产物失败 %s", path)
+
+    # 检查点也一起清：不然 checkpoint 库里留着这个流程的残影
+    try:
+        from services.workflow import graph as graph_mod
+
+        graph_mod.forget(flow_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("工作流：清理检查点失败 %s", flow_id)
+
+    ok = db.delete_work_flow(flow_id)
+    return {"ok": bool(ok), "removed": len(removed), "files": removed, "error": ""}
+
+
+def remove_many(flow_ids: list[str]) -> dict:
+    """批量删除。返回总共删了几个流程、清了多少文件。"""
+    flows = 0
+    files = 0
+    for flow_id in flow_ids or []:
+        result = remove(str(flow_id))
+        if result.get("ok"):
+            flows += 1
+        files += int(result.get("removed") or 0)
+    return {"ok": True, "flows": flows, "files": files}
+
+
+def _job_files(job_id: str) -> list[str]:
+    """渲染任务对应的目录（有就一起删）。"""
+    if not job_id:
+        return []
+    try:
+        from skills.work.animation import engine as animation_engine
+
+        folder = animation_engine.jobs_dir() / job_id
+        return [str(folder)] if folder.exists() else []
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def can_start_new(conversation_id: str) -> bool:

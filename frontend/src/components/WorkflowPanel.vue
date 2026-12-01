@@ -15,11 +15,17 @@
         <strong>🧭 工作流</strong>
         <span class="wf-title" :title="flow.title">{{ flow.title }}</span>
         <span class="wf-state" :class="'is-' + flow.status">{{ flowStateText(flow) }}</span>
+        <!-- × 就是删除：和任务栏的删除是同一件事（连生成的文件一起删）。
+             第一次点变「确认删除」，再点才真删，防误触。 -->
         <button
           class="wf-close"
-          :title="myFlows.length > 1 ? '收起这个任务的面板（流程还在）' : '收起（流程还在，回聊天里说「通过」也行）'"
-          @click="collapse(flow)"
-        >×</button>
+          :class="{ 'is-confirm': confirmDelete === flow.id }"
+          :disabled="busyOf(flow.id)"
+          :title="confirmDelete === flow.id
+            ? '再点一次就删掉这个任务和它生成的文件'
+            : '删除这个任务（连同生成的图片/视频）'"
+          @click="askDelete(flow)"
+        >{{ confirmDelete === flow.id ? '确认删除' : '×' }}</button>
       </header>
 
       <!-- 管理员的总结：面板里也要有，用户不用在聊天记录和面板之间来回对照 -->
@@ -379,12 +385,40 @@ function flowStateText(flow) {
   }[flow?.status] || flow?.status || ''
 }
 
-function collapse(flow) {
-  if (shownFlows.value.length > 1) {
-    collapsed[flow.id] = true
+//: 正在等「确认删除」的流程（第一次点 × 变成确认状态）
+const confirmDelete = ref('')
+
+//: 面板右上角的 ×：删除这个任务（连生成的文件），和任务栏的删除一致。
+//: 点两次才删——第一次只是把按钮变成「确认删除」，5 秒后自动复原。
+let confirmTimer = null
+async function askDelete(flow) {
+  if (busyOf(flow.id)) return
+  if (confirmDelete.value !== flow.id) {
+    confirmDelete.value = flow.id
+    clearTimeout(confirmTimer)
+    confirmTimer = setTimeout(() => { confirmDelete.value = '' }, 5000)
     return
   }
-  hidden.value = true
+  clearTimeout(confirmTimer)
+  confirmDelete.value = ''
+  busies[flow.id] = true
+  try {
+    const isFlow = String(flow.id).startsWith('wf_')
+    const result = isFlow
+      ? await fetch(`/api/workflow/${flow.id}`, { method: 'DELETE' })
+      : null
+    if (result && !result.ok) {
+      errors[flow.id] = '删除失败'
+      return
+    }
+    flows.value = flows.value.filter((item) => item.id !== flow.id)
+    await load()
+    if (typeof loadTasks === 'function') await loadTasks()
+  } catch (failure) {
+    errors[flow.id] = failure.message || '删除失败'
+  } finally {
+    delete busies[flow.id]
+  }
 }
 
 async function load() {

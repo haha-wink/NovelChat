@@ -1940,6 +1940,61 @@ body.resizing-task {
 }
 
 /* 管理员总结：放在面板里，浅底一行，不抢环节卡片的视线 */
+/* × 变成「确认删除」时给个明显的红，避免误触 */
+.wf-close.is-confirm {
+  width: auto;
+  padding: 0 8px;
+  background: #d9534f;
+  color: #fff;
+  border-radius: 6px;
+  font-size: 11px;
+  line-height: 20px;
+  height: 20px;
+}
+
+/* 任务栏批量删除条 */
+.task-bulk {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--bg-soft, #f7f5f2);
+}
+
+.task-bulk-all {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-soft, #6b625b);
+  cursor: pointer;
+  user-select: none;
+}
+
+.task-bulk-del {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(217, 83, 79, 0.4);
+  background: rgba(217, 83, 79, 0.08);
+  color: #b8443f;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.task-bulk-del:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.task-pick {
+  flex: 0 0 auto;
+  margin-right: 2px;
+  cursor: pointer;
+}
+
 .wf-admin-note {
   margin: 2px 0 8px;
   padding: 8px 11px;

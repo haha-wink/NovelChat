@@ -3727,6 +3727,50 @@ def workflow_checks() -> None:
     check("驳回：意见里的「花」会画出来",
           "flower" in _fixed["decor"], str(_fixed["decor"]))
 
+    # ---- 删除任务：连生成的文件一起删 ----
+    from pathlib import Path as _P
+
+    check("删除：manager 有 remove / remove_many",
+          callable(getattr(manager, "remove", None))
+          and callable(getattr(manager, "remove_many", None)))
+    check("删除：接口挂上了 DELETE /workflow/{id}",
+          "workflow_delete" in __import__("inspect").getsource(
+              __import__("api.v1.endpoints.workflow", fromlist=["x"])))
+    check("删除：有批量删除接口",
+          "workflow_bulk_delete" in __import__("inspect").getsource(
+              __import__("api.v1.endpoints.workflow", fromlist=["x"])))
+
+    # 造一个带产物文件的流程，删掉后文件必须消失
+    _del_dir = get_settings().data_path / "images"
+    _del_dir.mkdir(parents=True, exist_ok=True)
+    _del_file = _del_dir / "img_smoke_delete.png"
+    _del_file.write_bytes(b"fake-png")
+    _del_flow = db.create_work_flow(
+        conversation_id="conv_del_test", kind="image", title="待删", task="待删",
+        stages=[{"key": "assembly", "title": "汇总拼接", "goal": "x",
+                 "status": "awaiting_review",
+                 "data": {"kind": "image", "image": str(_del_file)}}])
+    check("删除：文件先存在", _del_file.is_file())
+    _del_res = manager.remove(_del_flow["id"])
+    check("删除：返回 ok", _del_res.get("ok") is True, str(_del_res))
+    check("删除：生成的文件也删了", not _del_file.exists(), str(_del_file))
+    check("删除：流程记录也没了",
+          db.get_work_flow(_del_flow["id"]) is None)
+
+    # 批量删除
+    _bulk_ids = []
+    for i in range(3):
+        item = db.create_work_flow(
+            conversation_id="conv_bulk_del", kind="image", title=f"批量{i}",
+            task=f"批量{i}",
+            stages=[{"key": "assembly", "title": "汇总", "goal": "x",
+                     "status": "awaiting_review", "data": {}}])
+        _bulk_ids.append(item["id"])
+    _bulk = manager.remove_many(_bulk_ids)
+    check("删除：批量删除全删掉了", _bulk.get("flows") == 3, str(_bulk))
+    check("删除：批量删后库里没有残留",
+          all(db.get_work_flow(i) is None for i in _bulk_ids))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

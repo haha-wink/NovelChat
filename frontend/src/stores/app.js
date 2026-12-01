@@ -1359,7 +1359,12 @@ async function confirmTask(jobId) {
 async function deleteTask(jobId) {
   taskPanel.busy = jobId
   try {
-    const result = await api(`/api/animation/${jobId}`, { method: 'DELETE' })
+    // 工作流任务（wf_*）走工作流接口：连同出图、渲染目录、检查点一起删。
+    // 渲染任务（anim_*）走动画接口。
+    const isFlow = String(jobId).startsWith('wf_')
+    const result = isFlow
+      ? await api(`/api/workflow/${jobId}`, { method: 'DELETE' })
+      : await api(`/api/animation/${jobId}`, { method: 'DELETE' })
     if (result && result.ok === false) {
       taskPanel.error = result.error || '删除失败（文件可能还被占用，稍后再试）'
       return
