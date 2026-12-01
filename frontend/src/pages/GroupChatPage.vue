@@ -283,7 +283,28 @@
               class="task-item"
               :data-job-id="job.id"
             >
-              <div class="task-row">
+              <!-- 工作流任务：出图/成片流程也是任务，任务栏要跟面板对齐 -->
+              <div v-if="job.is_workflow" class="task-row">
+                <span class="task-title" :title="job.prompt || ''">
+                  {{ job.prompt || '（没有描述）' }}
+                </span>
+                <span class="task-tag">{{ job.stage_done }}/{{ job.stage_total }}</span>
+              </div>
+              <div v-if="job.is_workflow" class="task-meta">
+                <span class="task-stage" :class="{ waiting: job.status === 'awaiting_review' }">
+                  {{ job.status === 'awaiting_review'
+                    ? `待审核：${job.stage_title || '最后一步'}`
+                    : (job.status === 'running' ? `正在跑：${job.stage_title || ''}` : job.status) }}
+                </span>
+                <a
+                  v-if="job.image"
+                  class="task-review"
+                  :href="job.image"
+                  target="_blank"
+                  rel="noreferrer"
+                >看图片</a>
+              </div>
+              <div v-else class="task-row">
                 <a
                   v-if="job.video"
                   class="task-title"

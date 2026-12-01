@@ -291,7 +291,6 @@ async def prepare_node(state: GroupState) -> dict:
             # 管理员的结论挂在面板上（用户要求「管理员的总结也在工作流面板」）：
             # 面板里能看到「这一环做了什么 + 管理员怎么说」，不用在两处对照。
             workflow_flow = {**workflow_flow, "admin_note": workflow_reply}
-            _emit({"type": "workflow", "flow": workflow_flow})
         db.add_chat_turn(
             shelf_id=shelf_id,
             conversation_id=conversation_id,
@@ -301,7 +300,12 @@ async def prepare_node(state: GroupState) -> dict:
             content=workflow_reply,
             session_id=state.get("session_id") or "",
         )
-        _emit({"type": "admin_done", "text": workflow_reply, "jobs": []})
+        # 有工作流面板时，管理员的总结只放面板里，聊天流里不再重复一遍
+        # （用户要求：有面板就放面板，没有才接在用户对话下面）。
+        if workflow_flow:
+            _emit({"type": "workflow", "flow": workflow_flow})
+        else:
+            _emit({"type": "admin_done", "text": workflow_reply, "jobs": []})
         return {
             "members": members,
             "names": names,

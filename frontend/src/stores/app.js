@@ -6,6 +6,7 @@
 
 import { computed, nextTick, reactive, ref } from 'vue'
 
+import { goto, router } from '../router.js'
 import { api, upload } from '../api/client.js'
 import {
   avatarSrc,
@@ -41,7 +42,16 @@ const NAME_KEY = 'novel:reader-name'
 const LAST_SHELF_KEY = 'novel:last-shelf'
 
 // ---------------- 基础状态 ----------------
-const view = ref('shelf') // shelf | characters | chat
+const view = ref('shelf') // shelf | group | groupInfo | chat（由路由同步，不要直接赋值）
+
+//: 路由名 -> 视图名。路由是「当前该显示哪一页」的唯一事实来源。
+const ROUTE_VIEW = { shelf: 'shelf', group: 'group', 'group-info': 'groupInfo', chat: 'chat' }
+
+router.afterEach((to) => {
+  view.value = ROUTE_VIEW[to.name] || 'shelf'
+  // 浏览器前进/后退、手敲地址栏时，内存里的数据可能和路由对不上，这里补齐
+  if (books.value.length) ensureRouteState().catch(() => {})
+})
 const health = ref(null)
 const error = ref('')
 const myName = ref(localStorage.getItem(NAME_KEY) || '读者')
@@ -381,14 +391,14 @@ async function openShelfChat(shelf) {
   await enterGroup(shelf.id, shelf.title, book)
 }
 
-async function enterGroup(shelfId, title, book = null) {
+//: 把「进群」要准备的状态装好（不含路由跳转），深链接恢复也复用它
+async function loadGroupState(shelfId, title, book = null) {
   pendingImages.value = []
   group.shelfId = shelfId
   group.shelfTitle = title || ''
   group.messages = []
   group.error = ''
   activeBook.value = book
-  view.value = 'group'
   try {
     localStorage.setItem(LAST_SHELF_KEY, shelfId)
   } catch (storageError) {
@@ -402,6 +412,12 @@ async function enterGroup(shelfId, title, book = null) {
   if (runningTasks().length) ensureTaskPolling()
 }
 
+//: 进群：状态准备好后再让路由切到 /group/:shelfId
+async function enterGroup(shelfId, title, book = null) {
+  await loadGroupState(shelfId, title, book)
+  await goto({ name: 'group', params: { shelfId: String(shelfId) } })
+}
+
 // ---------------- 作品 / 角色 ----------------
 async function openBook(book) {
   const shelf = shelves.value.find((item) => item.id === book.shelf_id)
@@ -409,30 +425,36 @@ async function openBook(book) {
 }
 
 function goShelf() {
-  view.value = 'shelf'
   activeBook.value = null
   activeCharacter.value = null
   group.messages = []
   group.members = []
   groupInfo.expanded = false
   loadBooks()
+  void goto({ name: 'shelf' })
 }
 
 function backToGroup() {
-  view.value = 'group'
   activeCharacter.value = null
   loadGroupMembers()
+  if (group.shelfId) void goto({ name: 'group', params: { shelfId: String(group.shelfId) } })
 }
 
-async function openChat(character) {
+//: 单聊要准备的状态（不含路由跳转），深链接恢复复用
+async function loadChatState(character) {
   pendingImages.value = []
   activeCharacter.value = character
-  view.value = 'chat'
   const conversation =
     conversations[character.id] || (conversations[character.id] = { messages: [], token: null })
   // 每次进来都要能看到历史（后端 chat_turns 就是历史源）
   if (!conversation.messages.length) await loadChatHistory(character)
   nextTick(scrollToBottom)
+}
+
+async function openChat(character) {
+  activeCharacter.value = character
+  await goto({ name: 'chat', params: { characterId: String(character.id) } })
+  await loadChatState(character)
 }
 
 //: 单聊历史
@@ -1166,6 +1188,31 @@ async function loadTasks(conversationId = group.conversationId) {
     // 切对话时旧请求可能后到：对不上就丢掉
     if (taskPanel.conversationId !== cid) return
     taskPanel.jobs = Array.isArray(jobs) ? jobs : []
+    // 工作流也是任务：面板起来了，任务栏就必须有对应的条目
+    // （以前任务栏只读 /api/animation，出图流程不进渲染队列，所以任务栏是空的）。
+    try {
+      const flows = await api(
+        `/api/workflow/list?conversation_id=${encodeURIComponent(cid)}&full=0`
+      )
+      const list = Array.isArray(flows?.flows) ? flows.flows : []
+      const flowJobs = list.map((flow) => ({
+        id: flow.id,
+        is_workflow: true,
+        prompt: flow.title || flow.task || '',
+        status: flow.status,
+        progress: null,
+        stage_title: (flow.stages?.[flow.current] || {}).title || '',
+        stage_done: (flow.stages || []).filter((s) => s.status === 'approved').length,
+        stage_total: (flow.stages || []).length,
+        image: (flow.stages || []).flatMap((s) => s.artifacts || [])
+          .find((a) => a.url?.includes('/api/workflow/image'))?.url || '',
+      }))
+      if (taskPanel.conversationId === cid) {
+        taskPanel.jobs = [...flowJobs, ...taskPanel.jobs]
+      }
+    } catch (failure) {
+      // 工作流列表拉不到不影响渲染任务列表
+    }
     const stat = await api('/api/animation/stats').catch(() => null)
     if (stat && taskPanel.conversationId === cid) taskPanel.stats = stat
   } catch (failure) {
@@ -1763,7 +1810,7 @@ function openGroupInfo() {
   groupInfo.expanded = false
   groupInfo.title = group.shelfTitle
   groupInfo.error = ''
-  view.value = 'groupInfo'
+  if (group.shelfId) void goto({ name: 'group-info', params: { shelfId: String(group.shelfId) } })
   loadMergeCandidates()
 }
 
@@ -1809,7 +1856,7 @@ async function resolveMerge(pair, same) {
 }
 
 function closeGroupInfo() {
-  view.value = 'group'
+  if (group.shelfId) void goto({ name: 'group', params: { shelfId: String(group.shelfId) } })
 }
 
 //: 成员网格：默认 5 列 × 3 行；超出时最后一格换成「更多」
@@ -2063,10 +2110,52 @@ export async function bootstrap() {
   restoreMode()
   await loadHealth()
   await loadBooks()
-  if (shelves.value.length) {
-    const lastId = localStorage.getItem(LAST_SHELF_KEY)
-    const target = shelves.value.find((item) => item.id === lastId) || shelves.value[0]
-    await openShelfChat(target)
+  // 地址栏决定首屏：/ 书架、/group/:id 群聊、/group/:id/info 群信息、/chat/:id 单聊
+  await ensureRouteState()
+}
+
+/** 让内存状态追上当前路由（刷新、直达链接、前进后退都走这里）。 */
+async function ensureRouteState() {
+  // SSR / 冒烟测试环境没有浏览器，也就没有要恢复的地址栏
+  if (typeof window === 'undefined') return
+  const route = router.currentRoute.value
+  const name = route.name
+
+  if (name === 'group' || name === 'group-info') {
+    const shelfId = String(route.params.shelfId || '')
+    if (!shelfId) {
+      await goto({ name: 'shelf' })
+      return
+    }
+    if (group.shelfId !== shelfId) {
+      const shelf = shelves.value.find((item) => item.id === shelfId)
+      const book = booksOfShelf(shelfId).find((item) => item.status === 'ready') || null
+      await loadGroupState(shelfId, shelf?.title || book?.title || '群聊', book)
+    }
+    if (name === 'group-info') {
+      groupInfo.expanded = false
+      groupInfo.title = group.shelfTitle
+      loadMergeCandidates()
+    }
+    return
+  }
+
+  if (name === 'chat') {
+    const characterId = String(route.params.characterId || '')
+    if (!characterId || activeCharacter.value?.id === characterId) return
+    try {
+      const character = await api(`/api/characters/${characterId}`)
+      // 单聊页的「返回群聊」依赖 group 上下文，先把所在书架准备出来
+      const book = books.value.find((item) => item.id === character.book_id)
+      if (book && group.shelfId !== book.shelf_id) {
+        const shelf = shelves.value.find((item) => item.id === book.shelf_id)
+        await loadGroupState(book.shelf_id, shelf?.title || book.title, book)
+      }
+      await loadChatState(character)
+    } catch (failure) {
+      error.value = failure.message
+      await goto({ name: 'shelf' })
+    }
   }
 }
 

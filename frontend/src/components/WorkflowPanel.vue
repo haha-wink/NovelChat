@@ -1,12 +1,12 @@
 <template>
   <div v-if="shouldShow" class="workflow-stack" :class="{ 'is-inline': inline }">
-    <p v-if="shownFlows.length > 1" class="wf-stack-head">
-      🧭 {{ shownFlows.length }} 个任务在跑（每个任务独立审核，互不影响）
+    <p v-if="myFlows.length > 1" class="wf-stack-head">
+      🧭 {{ myFlows.length }} 个任务在跑（每个任务独立审核，互不影响）
       <button class="wf-close" title="全部收起" @click="hidden = true">×</button>
     </p>
 
     <section
-      v-for="flow in shownFlows"
+      v-for="flow in myFlows"
       :key="flow.id"
       class="workflow-panel"
       :class="{ 'is-active': flow.id === activeFlowId }"
@@ -17,7 +17,7 @@
         <span class="wf-state" :class="'is-' + flow.status">{{ flowStateText(flow) }}</span>
         <button
           class="wf-close"
-          :title="shownFlows.length > 1 ? '收起这个任务的面板（流程还在）' : '收起（流程还在，回聊天里说「通过」也行）'"
+          :title="myFlows.length > 1 ? '收起这个任务的面板（流程还在）' : '收起（流程还在，回聊天里说「通过」也行）'"
           @click="collapse(flow)"
         >×</button>
       </header>
@@ -207,7 +207,10 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 
 import { useApp } from '../stores/app.js'
 
-const { group, mode, loadTasks, ensureTaskPolling, runningTasks, taskPanel } = useApp()
+const {
+  group, mode, loadTasks, ensureTaskPolling, runningTasks, taskPanel,
+  visibleGroupMessages,
+} = useApp()
 
 //: 这个对话里的所有工作流（每个任务一张面板卡，互不干扰）
 const flows = ref([])
@@ -235,21 +238,32 @@ const shownFlows = computed(() => flows.value.filter((item) => !collapsed[item.i
 
 //: 面板挂在哪儿。内联模式下它长在某条用户消息下面，
 //: 只有「最后一条用户消息」该挂——否则每条需求下面都冒出一个面板。
-const lastUserIndex = computed(() => {
-  let last = -1
-  const list = (group && group.messages) || []
-  list.forEach((item, index) => {
-    if (item.kind === 'user') last = index
+//: 这条用户消息对应哪个流程：按「需求文字」配对。
+//:
+//: 用户要的是「每条需求各起一个面板，原来的面板定在那不动」。
+//: 所以不能只挂最后一条（那样旧面板会跟着消失），而要按需求内容
+//: 把流程钉回它自己那条消息下面。
+const myFlows = computed(() => {
+  if (!props.inline || props.afterIndex < 0) return shownFlows.value
+  // 下标来自 v-for="visibleGroupMessages"，这里必须用**同一个**数组：
+  // group.messages 没过滤 hidden 项，用它取下标会错位，面板就挂到别的消息下面了。
+  const list = visibleGroupMessages.value || []
+  const message = list[props.afterIndex]
+  if (!message || message.kind !== 'user') return []
+  const want = String(message.content || '').trim()
+  if (!want) return []
+  const normalize = (text) => String(text || '').replace(/\s+/g, '')
+  const key = normalize(want)
+  return shownFlows.value.filter((flow) => {
+    const task = normalize(flow.task || flow.title || '')
+    // 需求文字是流程 task 的前缀/包含关系都算同一条
+    return task && (task === key || task.startsWith(key) || key.startsWith(task))
   })
-  return last
 })
 
 const shouldShow = computed(() => {
-  if (!shownFlows.value.length || hidden.value) return false
-  if (!props.inline) return true
-  // afterIndex 没传（老用法）就当顶部固定面板处理
-  if (props.afterIndex < 0) return true
-  return props.afterIndex === lastUserIndex.value
+  if (!myFlows.value.length || hidden.value) return false
+  return true
 })
 
 //: 正在被审核的那个流程（高亮用）：第一个待审核的，没有就第一个

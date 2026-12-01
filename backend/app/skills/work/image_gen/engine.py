@@ -306,8 +306,25 @@ def build_spec(prompt: str, *, style: str = "", palette=None,
                 best, best_dist = word, dist
         return _COLOR_WORDS.get(best, "")
 
-    body_color = _nearest_color(
-        body_part, ("clawd", "主体", "角色", "人物", "它", "小生物"))
+    # 修改意见拼在提示词最前面（见 executor._assemble_image），
+    # 所以「第一个分句」里的颜色词是用户最新要求，优先于后面对主体的描述。
+    # 但要排除「花/帽子」这类装饰分句里的颜色：用户写「头上加个小白花」，
+    # 那个「白」是花的颜色，不是主体的颜色。
+    def _subject_clause(text: str) -> str:
+        for clause in text.replace("。", "，").split("，"):
+            body_ = clause.strip()
+            if not body_:
+                continue
+            if any(word in body_ for word in ("花", "帽", "围巾", "背景", "地面")):
+                continue
+            return body_
+        return ""
+
+    first_clause = _subject_clause(body_part)
+    body_color = _color_of(first_clause, "") if first_clause else ""
+    if not body_color:
+        body_color = _nearest_color(
+            body_part, ("clawd", "主体", "角色", "人物", "它", "小生物"))
     if not body_color:
         body_color = _color_of(body_part, "")
     # 主体段里没颜色词（「一只 clawd，浅粉背景」）时，别退回去捡背景色：

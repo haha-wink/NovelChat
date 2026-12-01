@@ -364,7 +364,9 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
         return {"summary": f"未知环节 {stage_key}", "data": {}, "degraded": True}
 
     if stage_key == "assembly":
-        return _assemble(flow)
+        # 必须把 note 传下去：用户在最后一环写的修改意见（「头上加个小白花」）
+        # 以前在这里被直接丢掉，点了「驳回并修改」出来的还是原来那张图。
+        return _assemble(flow, note=note)
 
     schema = _SCHEMAS.get(stage_key)
     # 单图需求的首环节用「画面」schema：MV 那套（世界观/角色/母题）对它没意义，
@@ -517,13 +519,13 @@ def _summarize(stage_key: str, data: dict) -> str:
     return ""
 
 
-def _assemble(flow: dict) -> dict:
+def _assemble(flow: dict, *, note: str = "") -> dict:
     """汇总拼接：把通过的环节转成渲染任务（spec），交给 animation 引擎。"""
     from skills.work.animation import engine as animation_engine
 
     # 单图需求：只要一张静态画面，不要求分镜/时间轴
     if str(flow.get("kind") or "") == "image":
-        return _assemble_image(flow)
+        return _assemble_image(flow, note=note)
 
     spec = build_spec(flow)
     if not spec.get("storyboard", {}).get("rows"):
@@ -586,7 +588,7 @@ def _assemble(flow: dict) -> dict:
     }
 
 
-def _assemble_image(flow: dict) -> dict:
+def _assemble_image(flow: dict, *, note: str = "") -> dict:
     """单图汇总：把「画面设计」那一步的描述拼成一句提示词，渲一张图。
 
     图片需求没有分镜和时间轴，走成片那套会卡在「没有分镜」上直接失败。
@@ -633,6 +635,11 @@ def _assemble_image(flow: dict) -> dict:
             source.pop(field, None)
     style = str(picture.get("style") or design.get("style") or "watercolor")
     prompt = "，".join(dict.fromkeys(bits))[:600] or str(flow.get("task") or "")
+    # 用户在这一环写的修改意见要拼进提示词，否则「驳回并修改」出来还是原图。
+    # 放在最前面：后拼的部分容易被 600 字截断丢掉。
+    note_text = str(note or "").strip()
+    if note_text:
+        prompt = f"{note_text[:200]}，{prompt}"[:600]
     if not prompt.strip():
         return {"summary": "前序环节没有给出画面描述，没法出图（请驳回补一个画面设计环节）",
                 "data": {}, "degraded": True}
@@ -653,7 +660,8 @@ def _assemble_image(flow: dict) -> dict:
 
     path = str(result.get("path") or "")
     return {
-        "summary": f"已出图：{prompt[:100]}（风格 {style}）",
+        "summary": (f"已按你的意见改：{note_text[:60]}；{prompt[:90]}（风格 {style}）"
+                    if note_text else f"已出图：{prompt[:100]}（风格 {style}）"),
         "data": {"kind": "image", "style": style, "prompt": prompt,
                  "image": path, "images": [path]},
         "degraded": False,

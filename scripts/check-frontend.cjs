@@ -280,8 +280,14 @@ check('工作流面板：意见框第 7 行封顶后滚动',
   panelSource.includes('NOTE_MAX_ROWS = 7') && panelSource.includes("'auto'"))
 check('工作流面板：意见框随输入自适应',
   panelSource.includes('function autoGrow') && panelSource.includes('onNoteInput'))
+// 内联模式下每条需求挂自己的面板（myFlows），固定模式下用 shownFlows
 check('工作流面板：每个任务一张卡（按 id 遍历）',
-  panelSource.includes('v-for="flow in shownFlows"') && panelSource.includes(':key="flow.id"'))
+  (panelSource.includes('v-for="flow in myFlows"')
+   || panelSource.includes('v-for="flow in shownFlows"'))
+  && panelSource.includes(':key="flow.id"'))
+check('工作流面板：内联时按需求文字把流程钉回它自己那条消息',
+  panelSource.includes('const myFlows = computed')
+  && panelSource.includes('message.kind !== \'user\''))
 check('工作流面板：意见/忙/错误按流程隔离',
   panelSource.includes('const notes = reactive({})')
   && panelSource.includes('const busies = reactive({})')

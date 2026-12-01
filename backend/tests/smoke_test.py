@@ -3705,6 +3705,28 @@ def workflow_checks() -> None:
           str(_stage.get("artifacts")))
     db.delete_work_flow(_img_flow["id"])
 
+    # ---- 驳回并修改：最后一环的意见要真的进提示词 ----
+    # 以前 run_stage 对 assembly 直接 return _assemble(flow)，note 被丢掉，
+    # 用户点「驳回并修改」出来还是原图。
+    _rej_src = inspect.getsource(wf_executor.run_stage)
+    check("驳回：run_stage 把 note 传给汇总环节",
+          "_assemble(flow, note=note)" in _rej_src, _rej_src[:160])
+    _asm_src = inspect.getsource(wf_executor._assemble_image)
+    check("驳回：出图时把意见拼进提示词",
+          "note_text" in _asm_src and "prompt = f\"{note_text" in _asm_src,
+          _asm_src[:200])
+    check("驳回：总结里写明「已按你的意见改」",
+          "已按你的意见改" in _asm_src)
+
+    # 意见拼在最前面，所以第一个分句的颜色词优先（用户最新要求）
+    _fixed = image_engine.build_spec("头上加个小白花，粉色，一只绿色的 clawd，浅灰背景")
+    check("驳回：意见里的颜色覆盖原来的颜色",
+          _fixed["bodyColor"] == "#e8a0b8", _fixed["bodyColor"])
+    check("驳回：装饰分句里的颜色不当主体色（「小白花」的白）",
+          _fixed["bodyColor"] != "#f7f3ea", _fixed["bodyColor"])
+    check("驳回：意见里的「花」会画出来",
+          "flower" in _fixed["decor"], str(_fixed["decor"]))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
@@ -3991,9 +4013,11 @@ def workflow_checks() -> None:
         }
         prepared = asyncio.run(group_graph.prepare_node(state))
         kinds = [event["type"] for event in events]
+        # 有面板时总结只放面板里（admin_note），聊天流里不再重复发 admin_done
         check("工作流：MV 需求在群聊入口走工作流",
-              "workflow" in kinds and kinds.count("admin_done") == 1 and prepared.get("finished"),
-              str(kinds))
+              "workflow" in kinds and prepared.get("finished"), str(kinds))
+        check("工作流：有面板时管理员总结不重复发在聊天里",
+              kinds.count("admin_done") == 0, str(kinds))
         events.clear()
         manager.active = lambda conversation_id: fake_flow
         # 第二次：已经有流程在跑 -> 不能再开，走重放检测
