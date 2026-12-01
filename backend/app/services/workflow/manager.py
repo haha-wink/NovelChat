@@ -258,6 +258,15 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
         # 文字类环节：面板按「上成果 / 下修改意见」排布，正文要完整给出来
         item["text"] = body
         item["is_text"] = bool(body)
+        # 出图环节：把生成的图片接进 artifacts，面板才能显示出来。
+        # 存的是文件名（不是绝对路径）：后端只暴露 <data>/images 这一层。
+        image = str(data.get("image") or "").strip()
+        if image:
+            name = image.replace("\\", "/").split("/")[-1]
+            url = f"/api/workflow/image?path={name}"
+            item["image"] = url
+            item["artifacts"] = list(item["artifacts"]) + [
+                {"label": "生成的图片", "url": url}]
         if full:
             item["data"] = data
         else:

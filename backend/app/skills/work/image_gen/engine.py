@@ -94,7 +94,13 @@ def _workspace_and_tools() -> tuple[Optional[Path], dict]:
 
 
 def _out_dir() -> Path:
-    path = Path(get_settings().data_dir) / "images"
+    """出图目录：``<data>/images``。
+
+    必须用 ``data_path``（已解析成绝对路径），不能用 ``data_dir``——
+    后者默认是空字符串，拼出来是相对路径 ``images/``，会落到**进程当前目录**，
+    结果流程里存了路径、文件却不在那，面板显示不出图（前端拿不到文件）。
+    """
+    path = get_settings().data_path / "images"
     path.mkdir(parents=True, exist_ok=True)
     return path
 

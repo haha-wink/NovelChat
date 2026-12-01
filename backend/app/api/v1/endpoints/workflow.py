@@ -46,6 +46,24 @@ async def workflow_artifact(flow_id: str, name: str):
     return FileResponse(str(path), media_type=media)
 
 
+@router.get("/workflow/image")
+async def workflow_image(path: str = ""):
+    """出图技能的产物：``<data>/images`` 下的 PNG。
+
+    路径参数只接受**文件名**（不接受子目录/绝对路径），避免被拿来读任意文件。
+    """
+    from core.config import get_settings
+
+    name = str(path or "").replace("\\", "/").split("/")[-1].strip()
+    if not name or name in (".", "..") or not name.lower().endswith((".png", ".jpg", ".jpeg")):
+        raise HTTPException(status_code=400, detail="文件名不合法")
+    target = get_settings().data_path / "images" / name
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    media = "image/png" if name.lower().endswith(".png") else "image/jpeg"
+    return FileResponse(str(target), media_type=media)
+
+
 @router.get("/workflow/list")
 async def workflow_list(conversation_id: str = "", full: int = 0,
                         limit: int = 12) -> dict:

@@ -303,7 +303,11 @@ async def animation_list_assets() -> list[dict]:
     """已上传的素材（界面上给个下拉，不用重复传）。"""
     folder = _assets_dir()
     items = []
-    for path in sorted(folder.iterdir(), reverse=True)[:50]:
+    # 按**修改时间**倒序取最近 50 个：按文件名排序在「同一秒传了多个」时
+    # 顺序不稳定，刚传的那条可能被挤出前 50（素材目录是跨次运行累积的）。
+    files = [item for item in folder.iterdir() if item.is_file()]
+    files.sort(key=lambda item: item.stat().st_mtime, reverse=True)
+    for path in files[:50]:
         if not path.is_file():
             continue
         kind = "lyrics" if path.name.startswith("lyrics_") else "audio"

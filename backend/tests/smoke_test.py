@@ -3551,6 +3551,31 @@ def workflow_checks() -> None:
           image_engine.clean_prompt("帮我画一个clawd"))
     check("画图：清洗会剔掉视频术语（一张图没有时间轴/配乐）",
           "时间轴" not in image_engine.clean_prompt("画一个车站，带时间轴和配乐"))
+    # 出图目录必须是绝对路径：以前用 data_dir（默认空串）拼出相对路径
+    # "images/"，文件落到进程当前目录，流程里存了路径却找不到文件，
+    # 面板显示不出图。
+    _out = image_engine._out_dir()
+    check("画图：出图目录是绝对路径（否则文件会落到当前目录）",
+          _out.is_absolute(), str(_out))
+    check("画图：出图目录在 data 下",
+          str(_out).replace("\\", "/").endswith("/data/images"), str(_out))
+
+    # 面板要能显示图片：public() 把 data.image 接进 artifacts
+    _img_view = manager.public({
+        "id": "wf_i", "kind": "image", "title": "t", "task": "t",
+        "status": "awaiting_review", "current": 0,
+        "stages": [{"key": "assembly", "title": "汇总拼接",
+                    "status": "awaiting_review",
+                    "data": {"image": "images\\img_x.png", "kind": "image"}}]})
+    _img_stage = _img_view["stages"][0] if _img_view else {}
+    check("画图：面板能拿到图片 URL",
+          any(a["url"].startswith("/api/workflow/image")
+              for a in _img_stage.get("artifacts") or []),
+          str(_img_stage.get("artifacts")))
+    check("画图：URL 只带文件名（不暴露绝对路径）",
+          all("images\\" not in a["url"] and ":" not in a["url"]
+              for a in _img_stage.get("artifacts") or []))
+
     check("画图：注册了 image_generate 工具",
           "image_generate" in __import__("core.tools.protocol", fromlist=["x"]).names())
     _img_src = inspect.getsource(wf_executor._assemble_image)
