@@ -1,198 +1,248 @@
 <template>
-  <section v-if="flow && flow.stages?.length && !hidden" class="workflow-panel">
-    <header class="wf-head">
-      <strong>🧭 工作流</strong>
-      <span class="wf-title">{{ flow.title }}</span>
-      <span class="wf-state" :class="'is-' + flow.status">{{ flowStateText }}</span>
-      <button class="wf-close" title="收起（流程还在，回聊天里说「通过」也行）" @click="hidden = true">×</button>
-    </header>
+  <div v-if="shownFlows.length && !hidden" class="workflow-stack">
+    <p v-if="shownFlows.length > 1" class="wf-stack-head">
+      🧭 {{ shownFlows.length }} 个任务在跑（每个任务独立审核，互不影响）
+      <button class="wf-close" title="全部收起" @click="hidden = true">×</button>
+    </p>
 
-    <ol class="wf-stages">
-      <li
-        v-for="(stage, index) in flow.stages"
-        :key="stage.key"
-        class="wf-stage"
-        :class="['is-' + stage.status, { current: index === flow.current }]"
-      >
-        <span class="wf-idx">{{ index + 1 }}</span>
-        <span class="wf-name">{{ stage.title }}</span>
-        <span class="wf-badge">{{ stage.status_label }}</span>
-        <button
-          v-if="canJump(stage, index)"
-          class="wf-jump"
-          :disabled="busy"
-          title="回到这个环节重做（后面的环节会重置）"
-          @click="jump(stage.key)"
-        >重做</button>
-      </li>
-    </ol>
-
-    <!-- 环节设置：文字环节时默认收起，把版面让给「成果 + 意见」 -->
-    <details
-      v-if="current && current.key === 'outline' && current.status === 'awaiting_review'"
-      class="wf-plan"
-      :open="!isTextStage"
+    <section
+      v-for="flow in shownFlows"
+      :key="flow.id"
+      class="workflow-panel"
+      :class="{ 'is-active': flow.id === activeFlowId }"
     >
-      <summary class="wf-plan-head">环节设置：默认 5 个，可按这轮对接的反馈增减/改名</summary>
-      <div v-for="(item, index) in planDraft" :key="index" class="wf-plan-row">
-        <input
-          v-model="item.title"
-          :disabled="busy"
-          maxlength="20"
-          placeholder="环节名（如：特效设计）"
-          @input="planEdited = true"
-        />
+      <header class="wf-head">
+        <strong>🧭 工作流</strong>
+        <span class="wf-title" :title="flow.title">{{ flow.title }}</span>
+        <span class="wf-state" :class="'is-' + flow.status">{{ flowStateText(flow) }}</span>
         <button
-          class="wf-plan-del"
-          :disabled="busy || planDraft.length <= 1"
-          title="删掉这个环节"
-          @click="removeStep(index)"
+          class="wf-close"
+          :title="shownFlows.length > 1 ? '收起这个任务的面板（流程还在）' : '收起（流程还在，回聊天里说「通过」也行）'"
+          @click="collapse(flow)"
         >×</button>
-      </div>
-      <button
-        class="wf-plan-add"
-        :disabled="busy || planDraft.length >= 8"
-        @click="addStep"
-      >＋ 添加环节</button>
-      <p class="wf-plan-hint">
-        共 {{ planDraft.length + 2 }} 个环节（含「整体编排」「汇总拼接」）。
-        也可以直接说：分成 4 步：设计→特效→分镜
-      </p>
-    </details>
+      </header>
 
-    <div v-if="current" class="wf-current" :class="{ 'is-text': isTextStage }">
-      <!-- 文字类环节：上面是成果正文，下面才是修改意见 -->
-      <article v-if="isTextStage" class="wf-text">
-        <p class="wf-text-summary">{{ current.summary }}</p>
-        <pre class="wf-text-body">{{ current.text }}</pre>
-      </article>
-      <p v-else class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
-
-      <p
-        v-if="current.review?.note"
-        class="wf-note"
-      >按你的意见调整：{{ current.review.note }}</p>
-
-      <div v-if="current.artifacts?.length" class="wf-artifacts">
-        <a
-          v-for="artifact in current.artifacts"
-          :key="artifact.url"
-          class="wf-artifact"
-          :href="artifact.url"
-          target="_blank"
-          rel="noreferrer"
-          :title="artifact.label"
+      <ol class="wf-stages">
+        <li
+          v-for="(stage, index) in flow.stages"
+          :key="stage.key"
+          class="wf-stage"
+          :class="['is-' + stage.status, { current: index === flow.current }]"
         >
-          <img :src="artifact.url" :alt="artifact.label" loading="lazy" />
-          <span>{{ artifact.label }}</span>
-        </a>
-      </div>
+          <span class="wf-idx">{{ index + 1 }}</span>
+          <span class="wf-name">{{ stage.title }}</span>
+          <span class="wf-badge">{{ stage.status_label }}</span>
+          <button
+            v-if="canJump(flow, stage, index)"
+            class="wf-jump"
+            :disabled="busyOf(flow.id)"
+            title="回到这个环节重做（后面的环节会重置）"
+            @click="jump(flow, stage.key)"
+          >重做</button>
+        </li>
+      </ol>
 
-      <details v-if="current.data_preview && !isTextStage" class="wf-data">
-        <summary>本环节产物</summary>
-        <pre>{{ pretty(current.data_preview) }}</pre>
+      <!-- 环节设置：文字环节时默认收起，把版面让给「成果 + 意见」 -->
+      <details
+        v-if="currentOf(flow) && currentOf(flow).key === 'outline'
+          && currentOf(flow).status === 'awaiting_review'"
+        class="wf-plan"
+        :open="!isTextFlow(flow)"
+      >
+        <summary class="wf-plan-head">环节设置：默认 5 个，可按这轮对接的反馈增减/改名</summary>
+        <div v-for="(item, index) in planOf(flow.id)" :key="index" class="wf-plan-row">
+          <input
+            v-model="item.title"
+            :disabled="busyOf(flow.id)"
+            maxlength="20"
+            placeholder="环节名（如：特效设计）"
+            @input="planEdited[flow.id] = true"
+          />
+          <button
+            class="wf-plan-del"
+            :disabled="busyOf(flow.id) || planOf(flow.id).length <= 1"
+            title="删掉这个环节"
+            @click="removeStep(flow.id, index)"
+          >×</button>
+        </div>
+        <button
+          class="wf-plan-add"
+          :disabled="busyOf(flow.id) || planOf(flow.id).length >= 8"
+          @click="addStep(flow.id)"
+        >＋ 添加环节</button>
+        <p class="wf-plan-hint">
+          共 {{ planOf(flow.id).length + 2 }} 个环节（含「整体编排」「汇总拼接」）。
+          也可以直接说：分成 4 步：设计→特效→分镜
+        </p>
       </details>
 
-      <div v-if="current.status === 'awaiting_review'" class="wf-review">
-        <textarea
-          ref="noteBox"
-          v-model="note"
-          :rows="noteRows"
-          :disabled="busy"
-          placeholder="要改哪里？例如「车站换成雨夜、两个主角要同框」；留空点通过也可以"
-          @input="autoGrow"
-        ></textarea>
-        <div class="wf-actions">
-          <button class="primary" :disabled="busy" @click="approve">
-            {{ busy ? '提交中…' : '通过，进下一环节' }}
-          </button>
-          <button class="ghost" :disabled="busy || !note.trim()" @click="reject">
-            驳回并修改
-          </button>
+      <div v-if="currentOf(flow)" class="wf-current" :class="{ 'is-text': isTextFlow(flow) }">
+        <!-- 文字类环节：上面是成果正文，下面才是修改意见 -->
+        <article v-if="isTextFlow(flow)" class="wf-text">
+          <p class="wf-text-summary">{{ currentOf(flow).summary }}</p>
+          <pre class="wf-text-body">{{ currentOf(flow).text }}</pre>
+        </article>
+        <p v-else class="wf-summary">{{ currentOf(flow).summary || '（还没有结论）' }}</p>
+
+        <p
+          v-if="currentOf(flow).review?.note"
+          class="wf-note"
+        >按你的意见调整：{{ currentOf(flow).review.note }}</p>
+
+        <div v-if="currentOf(flow).artifacts?.length" class="wf-artifacts">
+          <a
+            v-for="artifact in currentOf(flow).artifacts"
+            :key="artifact.url"
+            class="wf-artifact"
+            :href="artifact.url"
+            target="_blank"
+            rel="noreferrer"
+            :title="artifact.label"
+          >
+            <img :src="artifact.url" :alt="artifact.label" loading="lazy" />
+            <span>{{ artifact.label }}</span>
+          </a>
         </div>
+
+        <details v-if="currentOf(flow).data_preview && !isTextFlow(flow)" class="wf-data">
+          <summary>本环节产物</summary>
+          <pre>{{ pretty(currentOf(flow).data_preview) }}</pre>
+        </details>
+
+        <div v-if="currentOf(flow).status === 'awaiting_review'" class="wf-review">
+          <textarea
+            :ref="(el) => setNoteBox(flow.id, el)"
+            :value="noteOf(flow.id)"
+            :rows="rowsOf(flow.id)"
+            :disabled="busyOf(flow.id)"
+            placeholder="要改哪里？例如「车站换成雨夜、两个主角要同框」；留空点通过也可以"
+            @input="onNoteInput(flow.id, $event)"
+          ></textarea>
+          <div class="wf-actions">
+            <button class="primary" :disabled="busyOf(flow.id)" @click="approve(flow)">
+              {{ busyOf(flow.id) ? '提交中…' : '通过，进下一环节' }}
+            </button>
+            <button
+              class="ghost"
+              :disabled="busyOf(flow.id) || !noteOf(flow.id).trim()"
+              @click="reject(flow)"
+            >驳回并修改</button>
+          </div>
+        </div>
+        <p v-else-if="currentOf(flow).status === 'running'" class="wf-running">
+          管理员正在做「{{ currentOf(flow).title }}」这个环节…
+        </p>
+        <p v-else-if="currentOf(flow).status === 'failed'" class="wf-error">
+          这个环节失败了：{{ currentOf(flow).summary }}
+        </p>
       </div>
-      <p v-else-if="current.status === 'running'" class="wf-running">
-        管理员正在做「{{ current.title }}」这个环节…
-      </p>
-      <p v-else-if="current.status === 'failed'" class="wf-error">
-        这个环节失败了：{{ current.summary }}
-      </p>
 
-    </div>
+      <div v-if="jobIdOf(flow)" class="wf-job-line">
+        <span class="wf-job-label">
+          成片任务 <code>{{ jobIdOf(flow) }}</code>：{{ jobStageTextOf(flow) }}
+          <template v-if="jobPercentOf(flow) !== null">（{{ jobPercentOf(flow) }}%）</template>
+        </span>
+        <!-- 和任务栏里那一行对应：同一批操作，在哪边点都行 -->
+        <button
+          v-if="jobStageOf(flow) === 'awaiting_confirmation'"
+          class="ghost small"
+          @click="openTaskReview(flow)"
+        >看分镜/试片</button>
+        <button
+          v-if="jobStageOf(flow) === 'awaiting_confirmation'"
+          class="primary small"
+          :disabled="confirmingOf(flow.id)"
+          @click="confirmJob(flow)"
+        >{{ confirmingOf(flow.id) ? '提交中…' : '确认出片' }}</button>
+        <a
+          v-else-if="jobStageOf(flow) === 'done'"
+          class="wf-job-link"
+          :href="`/api/animation/${jobIdOf(flow)}/video`"
+          target="_blank"
+          rel="noreferrer"
+        >看视频</a>
+        <span v-else-if="jobStageOf(flow) === 'failed'" class="wf-error">
+          {{ jobErrorOf(flow) || '渲染失败' }}
+        </span>
+      </div>
 
-    <div v-if="jobId" class="wf-job-line">
-      <span class="wf-job-label">
-        成片任务 <code>{{ jobId }}</code>：{{ jobStageText }}
-        <template v-if="jobPercent !== null">（{{ jobPercent }}%）</template>
-      </span>
-      <button
-        v-if="jobStage === 'awaiting_confirmation'"
-        class="primary small"
-        :disabled="confirming"
-        @click="confirmJob"
-      >{{ confirming ? '提交中…' : '确认出片' }}</button>
-      <a
-        v-else-if="jobStage === 'done'"
-        class="wf-job-link"
-        :href="`/api/animation/${jobId}/video`"
-        target="_blank"
-        rel="noreferrer"
-      >看视频</a>
-      <span v-else-if="jobStage === 'failed'" class="wf-error">
-        {{ jobError || '渲染失败' }}
-      </span>
-    </div>
+      <div v-if="flow.status === 'awaiting_final'" class="wf-final">
+        <p class="wf-final-text">
+          所有环节都通过了。点「完成」收尾；<strong>完成之前</strong>你仍然可以点任意环节的
+          「重做」回退到那一环重来。
+        </p>
+        <button class="primary" :disabled="busyOf(flow.id)" @click="completeWorkflow(flow)">
+          {{ busyOf(flow.id) ? '提交中…' : '完成' }}
+        </button>
+      </div>
 
-    <div v-if="flow.status === 'awaiting_final'" class="wf-final">
-      <p class="wf-final-text">
-        所有环节都通过了。点「完成」收尾；<strong>完成之前</strong>你仍然可以点任意环节的
-        「重做」回退到那一环重来。
-      </p>
-      <button class="primary" :disabled="busy" @click="completeWorkflow">
-        {{ busy ? '提交中…' : '完成' }}
-      </button>
-    </div>
+      <div v-if="flow.status === 'done'" class="wf-done">
+        <p>这条工作流已完成。成片在任务栏里；如果还想改，可以重新打开、回退到任意环节重做。</p>
+        <button class="ghost small" :disabled="busyOf(flow.id)" @click="reopenWorkflow(flow)">
+          {{ busyOf(flow.id) ? '提交中…' : '重新打开（可回退重做）' }}
+        </button>
+      </div>
 
-    <div v-if="flow.status === 'done'" class="wf-done">
-      <p>这条工作流已完成。成片在任务栏里；如果还想改，可以重新打开、回退到任意环节重做。</p>
-      <button class="ghost small" :disabled="busy" @click="reopenWorkflow">
-        {{ busy ? '提交中…' : '重新打开（可回退重做）' }}
-      </button>
-    </div>
-    <p v-if="error" class="wf-error">{{ error }}</p>
-  </section>
+      <p v-if="errorOf(flow.id)" class="wf-error">{{ errorOf(flow.id) }}</p>
+    </section>
+  </div>
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import { useApp } from '../stores/app.js'
 
 const { group, mode, loadTasks, ensureTaskPolling, runningTasks, taskPanel } = useApp()
 
-const flow = ref(null)
+//: 这个对话里的所有工作流（每个任务一张面板卡，互不干扰）
+const flows = ref([])
+//: 用户收起的面板（按 flow id 记，新任务不会因为收起过而看不到）
+const collapsed = reactive({})
 const hidden = ref(false)
-const busy = ref(false)
-const note = ref('')
-const error = ref('')
-const noteBox = ref(null)
+
+// 每个流程各自的状态：意见、忙、错误、环节设置草稿、输入框高度
+const notes = reactive({})
+const rows = reactive({})
+const busies = reactive({})
+const errors = reactive({})
+const plans = reactive({})
+const planEdited = reactive({})
+const confirming = reactive({})
+const jobStatus = reactive({})
+const noteBoxes = {}
+
 // 修改意见输入框：默认 3 行，随文字长高，到第 7 行就不再长（改为滚动）
 const NOTE_MIN_ROWS = 3
 const NOTE_MAX_ROWS = 7
-const noteRows = ref(NOTE_MIN_ROWS)
 let timer = null
 
-const current = computed(() => {
-  if (!flow.value?.stages?.length) return null
-  const index = flow.value.current || 0
-  return flow.value.stages[index] || null
+const shownFlows = computed(() => flows.value.filter((item) => !collapsed[item.id]))
+
+//: 正在被审核的那个流程（高亮用）：第一个待审核的，没有就第一个
+const activeFlowId = computed(() => {
+  const waiting = shownFlows.value.find((item) => item.status === 'awaiting_review')
+  return (waiting || shownFlows.value[0] || {}).id || ''
 })
 
-// 文字类环节（剧本/文案/台词）：面板排成「上成果、下修改意见」
-const isTextStage = computed(() => Boolean(current.value?.is_text && current.value?.text))
+function noteOf(id) { return notes[id] || '' }
+function rowsOf(id) { return rows[id] || NOTE_MIN_ROWS }
+function busyOf(id) { return Boolean(busies[id]) }
+function errorOf(id) { return errors[id] || '' }
+function confirmingOf(id) { return Boolean(confirming[id]) }
+function planOf(id) { return plans[id] || [] }
 
-const planDraft = ref([])
-const planEdited = ref(false)
+function currentOf(flow) {
+  if (!flow?.stages?.length) return null
+  const index = flow.current || 0
+  return flow.stages[index] || null
+}
+
+// 文字类环节（剧本/文案/台词）：面板排成「上成果、下修改意见」
+function isTextFlow(flow) {
+  const stage = currentOf(flow)
+  return Boolean(stage?.is_text && stage?.text)
+}
 
 function hasJob(candidate) {
   if (!candidate?.stages?.length) return false
@@ -200,8 +250,8 @@ function hasJob(candidate) {
   return Boolean(stage && (stage.data?.job_id || stage.data_preview))
 }
 
-const jobId = computed(() => {
-  const stage = flow.value?.stages?.find((item) => item.key === 'assembly')
+function jobIdOf(flow) {
+  const stage = flow?.stages?.find((item) => item.key === 'assembly')
   if (!stage) return ''
   if (stage.data?.job_id) return stage.data.job_id
   if (!stage.data_preview) return ''
@@ -210,20 +260,20 @@ const jobId = computed(() => {
   } catch (err) {
     return ''
   }
-})
+}
 
-const jobStatus = ref(null)
-const confirming = ref(false)
-let tasksLoadedFor = ''
-
-const jobStage = computed(() => jobStatus.value?.stage || '')
-const jobPercent = computed(() => {
-  const value = jobStatus.value?.progress
+function jobStageOf(flow) { return jobStatus[jobIdOf(flow)]?.stage || '' }
+function jobPercentOf(flow) {
+  const value = jobStatus[jobIdOf(flow)]?.progress
   if (typeof value !== 'number' || value <= 0) return null
   return Math.min(100, Math.round(value * 100))
-})
-const jobError = computed(() => jobStatus.value?.error || jobStatus.value?.note || '')
-const jobStageText = computed(() => ({
+}
+function jobErrorOf(flow) {
+  const status = jobStatus[jobIdOf(flow)]
+  return status?.error || status?.note || ''
+}
+
+const JOB_STAGE_TEXT = {
   queued: '排队中',
   scaffold: '搭项目/装依赖',
   storyboard: '写分镜',
@@ -232,216 +282,142 @@ const jobStageText = computed(() => ({
   encode: '编码中',
   done: '成片已完成',
   failed: '渲染失败'
-}[jobStage.value] || jobStage.value || '准备中'))
+}
 
-async function refreshJob() {
-  if (!jobId.value) {
-    jobStatus.value = null
+function jobStageTextOf(flow) {
+  const stage = jobStageOf(flow)
+  return JOB_STAGE_TEXT[stage] || stage || '准备中'
+}
+
+/** 在任务栏里高亮这条成片任务（面板和任务栏指向同一个任务）。 */
+function openTaskReview(flow) {
+  const id = jobIdOf(flow)
+  if (!id) return
+  const el = document.querySelector(`[data-job-id="${id}"]`)
+  if (el) {
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    el.classList.add('is-flash')
+    setTimeout(() => el.classList.remove('is-flash'), 1200)
+  }
+}
+
+async function refreshJobs() {
+  const ids = flows.value.map(jobIdOf).filter(Boolean)
+  if (!ids.length) return
+  await Promise.all(ids.map(async (id) => {
+    try {
+      const response = await fetch(`/api/animation/${id}`)
+      if (!response.ok) return
+      jobStatus[id] = await response.json()
+    } catch (err) {
+      // 任务状态拉不到不影响审核
+    }
+  }))
+  // 成片任务出现/状态变化：把任务栏也拉起来，并开始轮询进度
+  const known = new Set((taskPanel.jobs || []).map((job) => job.id))
+  if (ids.some((id) => !known.has(id))) await loadTasks()
+  const running = ids.some((id) => ['queued', 'scaffold', 'storyboard', 'render', 'encode']
+    .includes(jobStatus[id]?.stage || ''))
+  if (running || runningTasks().length) ensureTaskPolling()
+}
+
+function flowStateText(flow) {
+  return {
+    running: '进行中',
+    awaiting_review: '待审核',
+    awaiting_final: '待完成',
+    done: '已完成',
+    cancelled: '已取消',
+    failed: '失败'
+  }[flow?.status] || flow?.status || ''
+}
+
+function collapse(flow) {
+  if (shownFlows.value.length > 1) {
+    collapsed[flow.id] = true
     return
   }
-  try {
-    const response = await fetch(`/api/animation/${jobId.value}`)
-    if (!response.ok) return
-    jobStatus.value = await response.json()
-    // 成片任务第一次出现/状态变化：把任务栏也拉起来，并开始轮询进度
-    if (tasksLoadedFor !== jobId.value
-        && !(taskPanel.jobs || []).some((job) => job.id === jobId.value)) {
-      tasksLoadedFor = jobId.value
-      await loadTasks()
-    }
-    if (runningTasks().length || ['queued', 'scaffold', 'storyboard', 'render', 'encode']
-      .includes(jobStage.value)) ensureTaskPolling()
-  } catch (err) {
-    // 任务状态拉不到不影响审核
-  }
+  hidden.value = true
 }
-
-async function reopenWorkflow() {
-  if (!flow.value || busy.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    const response = await fetch(`/api/workflow/${flow.value.id}/reopen`, { method: 'POST' })
-    const data = await response.json().catch(() => ({}))
-    if (!response.ok || data.ok === false) {
-      error.value = data.detail || data.error || '重新打开失败'
-      return
-    }
-    await load()
-  } catch (err) {
-    error.value = `重新打开失败：${err?.message || err}`
-  } finally {
-    busy.value = false
-  }
-}
-
-async function completeWorkflow() {
-  if (!flow.value || busy.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    const response = await fetch(`/api/workflow/${flow.value.id}/complete`, { method: 'POST' })
-    const data = await response.json().catch(() => ({}))
-    if (!response.ok || data.ok === false) {
-      error.value = data.detail || data.error || '完成没提交上'
-      return
-    }
-    await load()
-    await loadTasks()
-    ensureTaskPolling()
-  } catch (err) {
-    error.value = `完成失败：${err?.message || err}`
-  } finally {
-    busy.value = false
-  }
-}
-
-async function confirmJob() {
-  if (!jobId.value || confirming.value) return
-  confirming.value = true
-  error.value = ''
-  try {
-    const response = await fetch(`/api/animation/${jobId.value}/confirm`, { method: 'POST' })
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}))
-      error.value = data.detail || '确认出片没成功'
-      return
-    }
-    await refreshJob()
-    await loadTasks()
-    ensureTaskPolling()
-  } catch (err) {
-    error.value = `确认出片失败：${err?.message || err}`
-  } finally {
-    confirming.value = false
-  }
-}
-
-const flowStateText = computed(() => ({
-  running: '进行中',
-  awaiting_review: '待审核',
-  awaiting_final: '待完成',
-  done: '已完成',
-  cancelled: '已取消',
-  failed: '失败'
-}[flow.value?.status] || flow.value?.status || ''))
 
 async function load() {
   if (!group.conversationId || mode.value !== 'work') {
-    flow.value = null
+    flows.value = []
     return
   }
   try {
-    const base = `/api/workflow`
     const query = `?conversation_id=${encodeURIComponent(group.conversationId)}&full=1`
-    let response = await fetch(`${base}/current${query}`)
+    const response = await fetch(`/api/workflow/list${query}`)
     if (!response.ok) return
-    let data = await response.json()
-    let nextFlow = data.flow || null
-    if (!nextFlow) {
-      // 流程已完成、但成片任务可能还在等确认/渲染：拿最近一条，继续显示进度
-      response = await fetch(`${base}/latest${query}`)
-      if (!response.ok) return
-      data = await response.json()
-      nextFlow = data.flow || null
-      if (nextFlow && !hasJob(nextFlow)) nextFlow = null
+    const data = await response.json()
+    let list = Array.isArray(data.flows) ? data.flows : []
+    if (!list.length) {
+      // 没有在跑的流程：拿最近一条带成片任务的，继续显示渲染进度
+      const latest = await fetch(`/api/workflow/latest${query}`)
+      if (latest.ok) {
+        const payload = await latest.json()
+        if (payload.flow && hasJob(payload.flow)) list = [payload.flow]
+      }
     }
-    const previousId = flow.value?.id || ''
-    flow.value = nextFlow
-    if (!nextFlow) {
-      hidden.value = false
-      return
+    const previousIds = new Set(flows.value.map((item) => item.id))
+    flows.value = list
+    // 新出现的流程：默认展开（用户可能刚开了个新任务）
+    for (const item of list) {
+      if (!previousIds.has(item.id)) delete collapsed[item.id]
+      syncPlan(item)
     }
-    if (nextFlow.id !== previousId) hidden.value = false
-    syncPlanDraft()
-    refreshJob()
-    error.value = ''
+    // 已经不在列表里的流程：清掉它的临时状态
+    for (const id of Object.keys(notes)) {
+      if (!list.some((item) => item.id === id)) {
+        delete notes[id]; delete rows[id]; delete errors[id]; delete plans[id]
+        delete planEdited[id]; delete noteBoxes[id]
+      }
+    }
+    refreshJobs()
   } catch (err) {
     // 轮询失败静默，下一轮再试
   }
 }
 
-function syncPlanDraft() {
-  if (planEdited.value) return
-  const stages = flow.value?.stages || []
+function syncPlan(flow) {
+  if (planEdited[flow.id]) return
+  const stages = flow?.stages || []
   if (!stages.length || stages[0]?.key !== 'outline') return
   if (stages[0].status !== 'awaiting_review') return
-  planDraft.value = stages.slice(1, -1).map((item) => ({
+  plans[flow.id] = stages.slice(1, -1).map((item) => ({
     title: item.title || '',
     goal: item.goal || '',
   }))
 }
 
-function addStep() {
-  if (planDraft.value.length >= 8) return
-  planDraft.value.push({ title: '', goal: '' })
-  planEdited.value = true
+function addStep(id) {
+  const plan = plans[id] || []
+  if (plan.length >= 8) return
+  plan.push({ title: '', goal: '' })
+  plans[id] = plan
+  planEdited[id] = true
 }
 
-function removeStep(index) {
-  if (planDraft.value.length <= 1) return
-  planDraft.value.splice(index, 1)
-  planEdited.value = true
+function removeStep(id, index) {
+  const plan = plans[id] || []
+  if (plan.length <= 1) return
+  plan.splice(index, 1)
+  plans[id] = plan
+  planEdited[id] = true
 }
 
-async function submit(payload) {
-  if (!flow.value) return
-  busy.value = true
-  error.value = ''
-  try {
-    const response = await fetch(`/api/workflow/${flow.value.id}/review`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    })
-    const data = await response.json().catch(() => ({}))
-    if (!response.ok || data.ok === false) {
-      error.value = data.detail || data.error || '审核没提交上'
-      return
-    }
-    note.value = ''
-    noteRows.value = NOTE_MIN_ROWS
-    await nextTick()
-    autoGrow()
-    await load()
-  } catch (err) {
-    error.value = `审核失败：${err?.message || err}`
-  } finally {
-    busy.value = false
-  }
+function setNoteBox(id, el) {
+  if (el) noteBoxes[id] = el
 }
 
-function approve() {
-  const payload = { decision: 'approve', note: note.value.trim() }
-  if (current.value?.key === 'outline') {
-    const stages = planDraft.value
-      .map((item) => ({ title: (item.title || '').trim(), goal: (item.goal || '').trim() }))
-      .filter((item) => item.title)
-    if (stages.length) payload.stages = stages
-  }
-  planEdited.value = false
-  submit(payload)
+function onNoteInput(id, event) {
+  notes[id] = event.target.value
+  autoGrow(id)
 }
 
-function reject() {
-  if (!note.value.trim()) return
-  submit({ decision: 'reject', note: note.value.trim() })
-}
-
-function jump(key) {
-  planEdited.value = false
-  submit({ decision: 'reject', jump_to: key, note: note.value.trim() })
-}
-
-function canJump(stage, index) {
-  if (!flow.value) return false
-  // 只有「完成 / 已取消」之后才不能再回退；其余任何时候都能回到任意子环节
-  if (['done', 'cancelled'].includes(flow.value.status)) return false
-  return stage.status !== 'running'
-}
-
-function autoGrow() {
-  const el = noteBox.value
+/** 意见框按内容长高：3 行起，7 行封顶后出滚动条。 */
+function autoGrow(id) {
+  const el = noteBoxes[id]
   if (!el) return
   const style = window.getComputedStyle(el)
   const lineHeight = parseFloat(style.lineHeight) || 18
@@ -457,12 +433,130 @@ function autoGrow() {
   const target = Math.min(Math.max(needed, minHeight), maxHeight)
 
   el.style.height = `${target}px`
-  // 到第 7 行封顶后出滚动条
   el.style.overflowY = needed > maxHeight + 0.5 ? 'auto' : 'hidden'
-  noteRows.value = Math.min(
+  rows[id] = Math.min(
     NOTE_MAX_ROWS,
     Math.max(NOTE_MIN_ROWS, Math.round((needed - vertical) / lineHeight))
   )
+}
+
+async function reopenWorkflow(flow) {
+  if (busyOf(flow.id)) return
+  busies[flow.id] = true
+  errors[flow.id] = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.id}/reopen`, { method: 'POST' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      errors[flow.id] = data.detail || data.error || '重新打开失败'
+      return
+    }
+    await load()
+  } catch (err) {
+    errors[flow.id] = `重新打开失败：${err?.message || err}`
+  } finally {
+    busies[flow.id] = false
+  }
+}
+
+async function completeWorkflow(flow) {
+  if (busyOf(flow.id)) return
+  busies[flow.id] = true
+  errors[flow.id] = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.id}/complete`, { method: 'POST' })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      errors[flow.id] = data.detail || data.error || '完成没提交上'
+      return
+    }
+    await load()
+    await loadTasks()
+    ensureTaskPolling()
+  } catch (err) {
+    errors[flow.id] = `完成失败：${err?.message || err}`
+  } finally {
+    busies[flow.id] = false
+  }
+}
+
+async function confirmJob(flow) {
+  const id = jobIdOf(flow)
+  if (!id || confirming[id]) return
+  confirming[id] = true
+  errors[flow.id] = ''
+  try {
+    const response = await fetch(`/api/animation/${id}/confirm`, { method: 'POST' })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      errors[flow.id] = data.detail || '确认出片没成功'
+      return
+    }
+    await refreshJobs()
+    await loadTasks()
+    ensureTaskPolling()
+  } catch (err) {
+    errors[flow.id] = `确认出片失败：${err?.message || err}`
+  } finally {
+    confirming[id] = false
+  }
+}
+
+async function submit(flow, payload) {
+  if (!flow) return
+  busies[flow.id] = true
+  errors[flow.id] = ''
+  try {
+    const response = await fetch(`/api/workflow/${flow.id}/review`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (!response.ok || data.ok === false) {
+      errors[flow.id] = data.detail || data.error || '审核没提交上'
+      return
+    }
+    notes[flow.id] = ''
+    rows[flow.id] = NOTE_MIN_ROWS
+    await nextTick()
+    autoGrow(flow.id)
+    await load()
+  } catch (err) {
+    errors[flow.id] = `审核失败：${err?.message || err}`
+  } finally {
+    busies[flow.id] = false
+  }
+}
+
+function approve(flow) {
+  const note = noteOf(flow.id).trim()
+  const payload = { decision: 'approve', note }
+  if (currentOf(flow)?.key === 'outline') {
+    const stages = planOf(flow.id)
+      .map((item) => ({ title: (item.title || '').trim(), goal: (item.goal || '').trim() }))
+      .filter((item) => item.title)
+    if (stages.length) payload.stages = stages
+  }
+  planEdited[flow.id] = false
+  submit(flow, payload)
+}
+
+function reject(flow) {
+  const note = noteOf(flow.id).trim()
+  if (!note) return
+  submit(flow, { decision: 'reject', note })
+}
+
+function jump(flow, key) {
+  planEdited[flow.id] = false
+  submit(flow, { decision: 'reject', jump_to: key, note: noteOf(flow.id).trim() })
+}
+
+function canJump(flow, stage, index) {
+  // 只有「完成 / 已取消」之后才不能再回退；其余任何时候都能回到任意子环节
+  if (['done', 'cancelled'].includes(flow.status)) return false
+  return stage.status !== 'running'
 }
 
 function pretty(raw) {
@@ -492,24 +586,25 @@ watch(
     if (mode.value === 'work') startPolling()
     else {
       stopPolling()
-      flow.value = null
+      flows.value = []
     }
   }
 )
 
 // 换环节时把输入框缩回默认高度（上一环节的长意见不要带过来）
 watch(
-  () => current.value?.key,
+  () => flows.value.map((flow) => `${flow.id}:${currentOf(flow)?.key || ''}`).join('|'),
   async () => {
-    noteRows.value = NOTE_MIN_ROWS
+    for (const flow of flows.value) {
+      rows[flow.id] = NOTE_MIN_ROWS
+    }
     await nextTick()
-    autoGrow()
+    for (const flow of flows.value) autoGrow(flow.id)
   }
 )
 
 onMounted(() => {
   if (mode.value === 'work') startPolling()
-  nextTick(autoGrow)
 })
 
 onUnmounted(stopPolling)

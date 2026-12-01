@@ -273,13 +273,21 @@ check('贴纸：加载失败回退到系统 emoji', allSource.includes('onerror'
 // ---------------------------------------------------------------- 工作流面板
 const panelSource = sources[path.join(srcDir, 'components/WorkflowPanel.vue')] || ''
 check('工作流面板：文字环节上成果下意见',
-  panelSource.includes('wf-text-body') && panelSource.includes('isTextStage'))
+  panelSource.includes('wf-text-body') && panelSource.includes('isTextFlow'))
 check('工作流面板：意见框默认 3 行',
-  panelSource.includes('NOTE_MIN_ROWS = 3') && panelSource.includes(':rows="noteRows"'))
+  panelSource.includes('NOTE_MIN_ROWS = 3') && panelSource.includes(':rows="rowsOf('))
 check('工作流面板：意见框第 7 行封顶后滚动',
   panelSource.includes('NOTE_MAX_ROWS = 7') && panelSource.includes("'auto'"))
 check('工作流面板：意见框随输入自适应',
-  panelSource.includes('function autoGrow') && panelSource.includes('@input="autoGrow"'))
+  panelSource.includes('function autoGrow') && panelSource.includes('onNoteInput'))
+check('工作流面板：每个任务一张卡（按 id 遍历）',
+  panelSource.includes('v-for="flow in shownFlows"') && panelSource.includes(':key="flow.id"'))
+check('工作流面板：意见/忙/错误按流程隔离',
+  panelSource.includes('const notes = reactive({})')
+  && panelSource.includes('const busies = reactive({})')
+  && panelSource.includes('function noteOf(id)'))
+check('工作流面板：拉的是流程列表接口',
+  panelSource.includes('/api/workflow/list'))
 
 console.log(failed === 0 ? '\n全部通过' : `\n失败 ${failed} 项`)
 process.exit(failed === 0 ? 0 : 1)

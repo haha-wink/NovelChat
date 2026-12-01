@@ -1069,6 +1069,16 @@ body.resizing-sidebar {
   gap: 8px;
 }
 
+/* 面板里点「看分镜/试片」时，任务栏这一行闪一下，方便对上号 */
+.task-item.is-flash {
+  animation: task-flash 1.2s ease-out;
+}
+
+@keyframes task-flash {
+  0% { background: rgba(217, 119, 87, 0.28); }
+  100% { background: transparent; }
+}
+
 .task-item {
   padding: 8px 10px;
   border-radius: 10px;
@@ -1697,6 +1707,28 @@ body.resizing-task {
 }
 
 /* 工作流：子任务 + 人工审核面板 */
+/* 多个任务：一叠面板卡，各自独立审核 */
+.workflow-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  min-height: 0;
+}
+
+.wf-stack-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 14px 0;
+  font-size: 11px;
+  color: #3c5a9e;
+}
+
+.wf-stack-head .wf-close {
+  margin-left: auto;
+}
+
 .workflow-panel {
   margin: 8px 14px 0;
   border: 1px dashed rgba(58, 92, 160, 0.45);
@@ -1704,12 +1736,48 @@ body.resizing-task {
   border-radius: 12px;
   padding: 10px 12px;
   font-size: 12px;
-  /* 面板夹在标题和输入框之间：整体限高，内部再分区滚动 */
+  /* 面板夹在标题和输入框之间：整体限高，内部再分区滚动。
+     多个任务同时跑时每个再矮一点，别把聊天区挤没。 */
   max-height: 58vh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
   flex-shrink: 0;
+}
+
+/* 多个面板：总高不超过视口的一半多一点，每个面板平分，
+   但单个至少留 200px 让正文能露出来 */
+.workflow-stack .workflow-panel:not(:only-child) {
+  max-height: 46vh;
+  min-height: 220px;
+}
+
+/* 多面板时把「环节设置」和摘要压紧，正文才有空间 */
+.workflow-stack .workflow-panel:not(:only-child) .wf-plan {
+  margin-top: 4px;
+  padding: 4px 8px;
+}
+
+.workflow-stack .workflow-panel:not(:only-child) .wf-text-summary {
+  margin-bottom: 4px;
+  font-size: 11.5px;
+}
+
+/* 正文至少露 4 行，不够就在正文内部滚 */
+.workflow-stack .workflow-panel:not(:only-child) .wf-text-body {
+  min-height: 88px;
+}
+
+/* 一叠面板自己也能滚，超出就在这一层滚，不推挤聊天区 */
+.workflow-stack {
+  max-height: 62vh;
+  overflow-y: auto;
+}
+
+/* 正在审核的那个稍微提一下，多个任务时能一眼看到该看哪张 */
+.workflow-panel.is-active {
+  border-color: rgba(217, 119, 87, 0.55);
+  background: rgba(217, 119, 87, 0.045);
 }
 
 /* 中间内容（正文/摘要）自己滚，头和意见区固定 */

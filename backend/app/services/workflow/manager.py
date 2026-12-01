@@ -81,6 +81,23 @@ def current(conversation_id: str) -> Optional[dict]:
     return db.latest_work_flow(conversation_id, active_only=False)
 
 
+def flows(conversation_id: str, *, limit: int = 12) -> list[dict]:
+    """这个对话里所有还在跑/待审核的工作流（每个任务一个面板）。
+
+    以前只暴露 ``current()`` 一条，所以同一对话第二个任务会把第一个顶掉，
+    两个任务共用一个面板，审核意见容易串。现在按任务各给一张卡。
+    """
+    rows = db.list_work_flows(conversation_id, limit=limit) or []
+    keep = [row for row in rows
+            if str(row.get("status") or "") not in ("cancelled",)]
+    # 还在推进的排前面，其余按更新时间
+    order = {"awaiting_review": 0, "running": 0, "awaiting_final": 1,
+             "failed": 2, "done": 3}
+    keep.sort(key=lambda row: (order.get(str(row.get("status") or ""), 4),
+                               str(row.get("updated_at") or "")))
+    return keep
+
+
 def latest(conversation_id: str) -> Optional[dict]:
     """当前对话最近一条工作流（含已完成）：面板靠它显示成片任务/进度。"""
     return db.latest_work_flow(conversation_id)

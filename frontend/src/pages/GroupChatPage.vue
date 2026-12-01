@@ -269,7 +269,12 @@
             {{ bucket.label }} <span>{{ bucket.jobs.length }}</span>
           </p>
           <ul class="task-list">
-            <li v-for="job in bucket.jobs" :key="job.id" class="task-item">
+            <li
+              v-for="job in bucket.jobs"
+              :key="job.id"
+              class="task-item"
+              :data-job-id="job.id"
+            >
               <div class="task-row">
                 <a
                   v-if="job.video"

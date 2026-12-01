@@ -46,6 +46,22 @@ async def workflow_artifact(flow_id: str, name: str):
     return FileResponse(str(path), media_type=media)
 
 
+@router.get("/workflow/list")
+async def workflow_list(conversation_id: str = "", full: int = 0,
+                        limit: int = 12) -> dict:
+    """这个对话里的全部工作流（每个任务一个面板）。
+
+    前端按这个列表逐张渲染面板卡，而不是只显示最新一条——否则两个任务会
+    抢同一个面板，审核意见容易串到别的任务上。
+    """
+    from services.workflow import manager
+
+    rows = await anyio.to_thread.run_sync(
+        functools.partial(manager.flows, conversation_id, limit=limit)
+    )
+    return {"flows": [manager.public(row, full=bool(full)) for row in rows]}
+
+
 @router.get("/workflow/latest")
 async def workflow_latest(conversation_id: str = "", full: int = 0) -> dict:
     """最近一条工作流（含已完成）：工作流面板据此显示最后一条成片任务与进度。"""

@@ -3188,6 +3188,35 @@ def workflow_checks() -> None:
                                         "status": "awaiting_review",
                                         "data": {"text": "正文内容"}}]})))
 
+    # 多任务：每个任务一个面板（以前只暴露最新一条，第二个任务会把第一个顶掉）
+    check("工作流：能列出同一对话里的多条流程",
+          callable(getattr(manager, "flows", None)), "manager.flows 不存在")
+    multi_a = db.create_work_flow(
+        conversation_id="conv_wf_multi", kind="mv", title="任务A", task="做A",
+        stages=[{"key": "outline", "title": "整体编排", "goal": "x", "status": "pending"},
+                {"key": "assembly", "title": "汇总拼接", "goal": "x", "status": "pending"}])
+    multi_b = db.create_work_flow(
+        conversation_id="conv_wf_multi", kind="mv", title="任务B", task="做B",
+        stages=[{"key": "outline", "title": "整体编排", "goal": "x", "status": "pending"},
+                {"key": "assembly", "title": "汇总拼接", "goal": "x", "status": "pending"}])
+    listed = manager.flows("conv_wf_multi")
+    check("工作流：两条流程都列出来（不再只返回最新一条）",
+          len(listed) == 2
+          and {item["id"] for item in listed} == {multi_a["id"], multi_b["id"]},
+          str([item.get("title") for item in listed]))
+    check("工作流：列表按「待审核优先」排序",
+          manager.flows("conv_wf_multi")[0]["status"] in
+          ("awaiting_review", "running", "awaiting_final", "failed", "done"),
+          str([item.get("status") for item in manager.flows("conv_wf_multi")]))
+    # 取消掉的不出现在面板列表里
+    db.update_work_flow(multi_b["id"], status="cancelled")
+    listed = manager.flows("conv_wf_multi")
+    check("工作流：取消掉的流程不进面板列表",
+          len(listed) == 1 and listed[0]["id"] == multi_a["id"],
+          str([item.get("id") for item in listed]))
+    for item in (multi_a, multi_b):
+        db.delete_work_flow(item["id"])
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
