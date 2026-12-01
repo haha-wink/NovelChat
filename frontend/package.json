@@ -9,11 +9,13 @@
     "preview": "vite preview",
     "check:render": "vite build --ssr tests/render-smoke.js --outDir .ssr-check --logLevel error && node tests/run-render.mjs",
     "check:stream": "node tests/group-stream.test.mjs",
-    "check": "node ../scripts/check-frontend.cjs && npm run check:stream && npm run check:render"
+    "check": "node ../scripts/check-frontend.cjs && npm run check:panel && npm run check:stream && npm run check:render",
+    "check:panel": "node tests/workflow-panel.test.mjs"
   },
   "dependencies": {
     "marked": "^12.0.2",
-    "vue": "^3.4.0"
+    "vue": "^3.4.0",
+    "vue-router": "^4.4.0"
   },
   "devDependencies": {
     "@vitejs/plugin-vue": "^5.0.0",

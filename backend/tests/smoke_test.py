@@ -3169,6 +3169,25 @@ def workflow_checks() -> None:
     finally:
         executor.run_stage = real_run
 
+    # 文字类环节：面板要整段正文（不是截断的 JSON）
+    check("工作流：能取出文字环节正文",
+          manager.stage_text({"text": "第一场 车站\n林晚：我走了。"}) == "第一场 车站\n林晚：我走了。")
+    check("工作流：正文也认 script/content 字段",
+          manager.stage_text({"script": "旁白：雨停了"}) == "旁白：雨停了"
+          and manager.stage_text({"content": "## 大纲"}) == "## 大纲")
+    check("工作流：结构化环节没有正文（面板走原样式）",
+          manager.stage_text({"rows": [{"t0": 0, "t1": 3}]}) == ""
+          and manager.stage_text({}) == "")
+    check("工作流：空字符串不算正文",
+          manager.stage_text({"text": "   "}) == "")
+    check("工作流：public 给文字环节带 text/is_text",
+          (lambda view: view and view["stages"][0]["is_text"]
+           and view["stages"][0]["text"] == "正文内容")(manager.public({
+              "id": "wf_x", "kind": "mv", "title": "t", "task": "t", "status": "awaiting_review",
+              "current": 0, "stages": [{"key": "outline", "title": "整体编排",
+                                        "status": "awaiting_review",
+                                        "data": {"text": "正文内容"}}]})))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

@@ -86,6 +86,33 @@ def latest(conversation_id: str) -> Optional[dict]:
     return db.latest_work_flow(conversation_id)
 
 
+#: 文字类环节正文可能落在这些字段里（按优先级找第一个有内容的）
+_TEXT_FIELDS = ("text", "script", "content", "markdown", "body", "copy",
+                "script_text", "lyrics_text", "draft", "prose")
+
+
+def stage_text(data: dict) -> str:
+    """从环节产物里取出「给人看的正文」。
+
+    文字类环节（剧本/文案/台词/大纲）的产物就是一大段文字，面板要整段展示，
+    而不是截断成 600 字符的 JSON。取不到就返回空串，面板按原来的结构化方式显示。
+    """
+    if not isinstance(data, dict):
+        return ""
+    for key in _TEXT_FIELDS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    # 少数环节会把正文放在 data.data 里（通用执行器的旧格式）
+    inner = data.get("data")
+    if isinstance(inner, dict):
+        for key in _TEXT_FIELDS:
+            value = inner.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return ""
+
+
 def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
     """给前端/管理员的视图（data 体积大，默认只留摘要）。"""
     if not flow:
@@ -102,10 +129,14 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
             "attempts": int(stage.get("attempts") or 0),
             "review": stage.get("review") or {},
         }
+        data = stage.get("data") or {}
+        body = stage_text(data)
+        # 文字类环节：面板按「上成果 / 下修改意见」排布，正文要完整给出来
+        item["text"] = body
+        item["is_text"] = bool(body)
         if full:
-            item["data"] = stage.get("data") or {}
+            item["data"] = data
         else:
-            data = stage.get("data") or {}
             item["data_preview"] = _preview(data)
         stages.append(item)
     return {

@@ -27,11 +27,13 @@
       </li>
     </ol>
 
-    <div
+    <!-- 环节设置：文字环节时默认收起，把版面让给「成果 + 意见」 -->
+    <details
       v-if="current && current.key === 'outline' && current.status === 'awaiting_review'"
       class="wf-plan"
+      :open="!isTextStage"
     >
-      <p class="wf-plan-head">环节设置：默认 5 个，可按这轮对接的反馈增减/改名</p>
+      <summary class="wf-plan-head">环节设置：默认 5 个，可按这轮对接的反馈增减/改名</summary>
       <div v-for="(item, index) in planDraft" :key="index" class="wf-plan-row">
         <input
           v-model="item.title"
@@ -56,10 +58,15 @@
         共 {{ planDraft.length + 2 }} 个环节（含「整体编排」「汇总拼接」）。
         也可以直接说：分成 4 步：设计→特效→分镜
       </p>
-    </div>
+    </details>
 
-    <div v-if="current" class="wf-current">
-      <p class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
+    <div v-if="current" class="wf-current" :class="{ 'is-text': isTextStage }">
+      <!-- 文字类环节：上面是成果正文，下面才是修改意见 -->
+      <article v-if="isTextStage" class="wf-text">
+        <p class="wf-text-summary">{{ current.summary }}</p>
+        <pre class="wf-text-body">{{ current.text }}</pre>
+      </article>
+      <p v-else class="wf-summary">{{ current.summary || '（还没有结论）' }}</p>
 
       <p
         v-if="current.review?.note"
@@ -81,17 +88,19 @@
         </a>
       </div>
 
-      <details v-if="current.data_preview" class="wf-data">
+      <details v-if="current.data_preview && !isTextStage" class="wf-data">
         <summary>本环节产物</summary>
         <pre>{{ pretty(current.data_preview) }}</pre>
       </details>
 
       <div v-if="current.status === 'awaiting_review'" class="wf-review">
         <textarea
+          ref="noteBox"
           v-model="note"
-          rows="2"
+          :rows="noteRows"
           :disabled="busy"
           placeholder="要改哪里？例如「车站换成雨夜、两个主角要同框」；留空点通过也可以"
+          @input="autoGrow"
         ></textarea>
         <div class="wf-actions">
           <button class="primary" :disabled="busy" @click="approve">
@@ -155,7 +164,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useApp } from '../stores/app.js'
 
@@ -166,6 +175,11 @@ const hidden = ref(false)
 const busy = ref(false)
 const note = ref('')
 const error = ref('')
+const noteBox = ref(null)
+// 修改意见输入框：默认 3 行，随文字长高，到第 7 行就不再长（改为滚动）
+const NOTE_MIN_ROWS = 3
+const NOTE_MAX_ROWS = 7
+const noteRows = ref(NOTE_MIN_ROWS)
 let timer = null
 
 const current = computed(() => {
@@ -173,6 +187,9 @@ const current = computed(() => {
   const index = flow.value.current || 0
   return flow.value.stages[index] || null
 })
+
+// 文字类环节（剧本/文案/台词）：面板排成「上成果、下修改意见」
+const isTextStage = computed(() => Boolean(current.value?.is_text && current.value?.text))
 
 const planDraft = ref([])
 const planEdited = ref(false)
@@ -383,6 +400,9 @@ async function submit(payload) {
       return
     }
     note.value = ''
+    noteRows.value = NOTE_MIN_ROWS
+    await nextTick()
+    autoGrow()
     await load()
   } catch (err) {
     error.value = `审核失败：${err?.message || err}`
@@ -420,6 +440,31 @@ function canJump(stage, index) {
   return stage.status !== 'running'
 }
 
+function autoGrow() {
+  const el = noteBox.value
+  if (!el) return
+  const style = window.getComputedStyle(el)
+  const lineHeight = parseFloat(style.lineHeight) || 18
+  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
+  const border = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0)
+  const vertical = padding + border
+
+  // 先缩回最小高度再量：否则删字之后高度不会跟着降
+  el.style.height = 'auto'
+  const needed = el.scrollHeight
+  const minHeight = lineHeight * NOTE_MIN_ROWS + vertical
+  const maxHeight = lineHeight * NOTE_MAX_ROWS + vertical
+  const target = Math.min(Math.max(needed, minHeight), maxHeight)
+
+  el.style.height = `${target}px`
+  // 到第 7 行封顶后出滚动条
+  el.style.overflowY = needed > maxHeight + 0.5 ? 'auto' : 'hidden'
+  noteRows.value = Math.min(
+    NOTE_MAX_ROWS,
+    Math.max(NOTE_MIN_ROWS, Math.round((needed - vertical) / lineHeight))
+  )
+}
+
 function pretty(raw) {
   try {
     return JSON.stringify(JSON.parse(raw), null, 2)
@@ -452,8 +497,19 @@ watch(
   }
 )
 
+// 换环节时把输入框缩回默认高度（上一环节的长意见不要带过来）
+watch(
+  () => current.value?.key,
+  async () => {
+    noteRows.value = NOTE_MIN_ROWS
+    await nextTick()
+    autoGrow()
+  }
+)
+
 onMounted(() => {
   if (mode.value === 'work') startPolling()
+  nextTick(autoGrow)
 })
 
 onUnmounted(stopPolling)

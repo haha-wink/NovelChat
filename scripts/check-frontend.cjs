@@ -180,8 +180,8 @@ check('组件解构的名字都存在于 store', badDestructure.length === 0, ba
 check('书架视图（书架卡片）', allTemplate.includes('shelf-card'))
 check('角色列表已并入群聊信息界面（群聊页不再有成员条）',
   !allTemplate.includes('group-members') && allTemplate.includes('member-grid'))
-check('群聊信息是独立界面（跳转，不是弹窗）',
-  allTemplate.includes('member-grid') && allSource.includes("view.value = 'groupInfo'"))
+check('群聊信息是独立界面（独立路由，不是弹窗）',
+  allTemplate.includes('member-grid') && allSource.includes("name: 'group-info'"))
 check('点成员打开角色详情', allTemplate.includes('openMemberStatus'))
 check('聊天视图', allTemplate.includes('chat-page') && allTemplate.includes('chat-input-box'))
 check('上传入口（txt/md/pdf）', allTemplate.includes('accept=".txt,.md,.markdown,.pdf"'))
@@ -247,8 +247,13 @@ check('合并候选：只读拉取候选',
   allSource.includes('/merge/candidates') && allSource.includes('loadMergeCandidates'))
 check('合并候选：可判定「是/不是同一人」',
   allSource.includes('/merge/resolve') && allTemplate.includes('resolveMerge(pair, true)'))
-check('默认落地：打开应用直接进群聊',
-  allSource.includes('LAST_SHELF_KEY') && allSource.includes('await openShelfChat(target)'))
+check('默认落地：/ 书架，页面由地址栏决定',
+  allSource.includes('LAST_SHELF_KEY') && allSource.includes('ensureRouteState'))
+check('路由：四条路径齐全',
+  allSource.includes("path: '/group/:shelfId'") &&
+    allSource.includes("path: '/group/:shelfId/info'") &&
+    allSource.includes("path: '/chat/:characterId'"))
+check('路由：App 用 router-view 承载页面', allTemplate.includes('<router-view'))
 check('清空对话：群聊信息里有入口', allTemplate.includes('clearGroupHistory'))
 check('清空对话：调 DELETE 历史接口', /method: 'DELETE'/.test(allSource))
 check('清空对话：新对话会同步清后端',
@@ -264,6 +269,17 @@ check('贴纸：渲染 Twemoji 图片', allTemplate.includes('message.sticker.ur
 check('贴纸：单聊解析 sticker 事件', allSource.includes("event.type === 'sticker'"))
 check('贴纸：群聊接收 speaker_end 的贴纸', allSource.includes('event.sticker || null'))
 check('贴纸：加载失败回退到系统 emoji', allSource.includes('onerror') || allSource.includes('@error'))
+
+// ---------------------------------------------------------------- 工作流面板
+const panelSource = sources[path.join(srcDir, 'components/WorkflowPanel.vue')] || ''
+check('工作流面板：文字环节上成果下意见',
+  panelSource.includes('wf-text-body') && panelSource.includes('isTextStage'))
+check('工作流面板：意见框默认 3 行',
+  panelSource.includes('NOTE_MIN_ROWS = 3') && panelSource.includes(':rows="noteRows"'))
+check('工作流面板：意见框第 7 行封顶后滚动',
+  panelSource.includes('NOTE_MAX_ROWS = 7') && panelSource.includes("'auto'"))
+check('工作流面板：意见框随输入自适应',
+  panelSource.includes('function autoGrow') && panelSource.includes('@input="autoGrow"'))
 
 console.log(failed === 0 ? '\n全部通过' : `\n失败 ${failed} 项`)
 process.exit(failed === 0 ? 0 : 1)
