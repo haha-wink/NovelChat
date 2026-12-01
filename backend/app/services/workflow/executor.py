@@ -637,25 +637,25 @@ def _assemble_image(flow: dict) -> dict:
         return {"summary": "前序环节没有给出画面描述，没法出图（请驳回补一个画面设计环节）",
                 "data": {}, "degraded": True}
 
+    # 用 image_gen 技能真画一张图：不是起渲染任务，也不是 SVG 示意图。
+    # 以前这里走 animation_engine.create_job，用户要一张图却拿到一支片子。
     try:
-        job = animation_engine.create_job(
-            prompt,
-            style=style,
-            user_id=str(flow.get("user_id") or ""),
-            duration=1.0,
-            conversation_id=str(flow.get("conversation_id") or ""),
-            shelf_id=str(flow.get("shelf_id") or ""),
-            quality="standard",
-        )
+        from skills.work.image_gen import engine as image_engine
+
+        result = image_engine.render_image(prompt, style=style)
     except Exception as exc:  # noqa: BLE001 - 出图失败要让用户看到原因
         logger.exception("单图渲染失败：%s", flow.get("id"))
-        return {"summary": f"出图任务没起来：{exc}", "data": {}, "degraded": True}
+        return {"summary": f"出图失败：{exc}", "data": {}, "degraded": True}
 
-    job_id = str((job or {}).get("id") or "")
+    if not result.get("ok"):
+        return {"summary": f"出图失败：{result.get('error') or '未知原因'}",
+                "data": {}, "degraded": True}
+
+    path = str(result.get("path") or "")
     return {
-        "summary": (f"已开始出图（任务 {job_id}），风格 {style}；"
-                    f"画面：{prompt[:120]}"),
-        "data": {"job_id": job_id, "kind": "image", "style": style, "prompt": prompt},
+        "summary": f"已出图：{prompt[:100]}（风格 {style}）",
+        "data": {"kind": "image", "style": style, "prompt": prompt,
+                 "image": path, "images": [path]},
         "degraded": False,
     }
 

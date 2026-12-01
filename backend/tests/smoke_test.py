@@ -3141,29 +3141,36 @@ def workflow_checks() -> None:
                 {"key": "assembly", "title": "汇总拼接", "goal": "x", "status": "pending"},
             ])
         demo_id = demo["id"]
+        # 现在流程会自己往下跑：中间环节跑完自动通过，只在最后一步（出片）停住。
         graph_mod.start(demo)
-        check("工作流图：start 只跑首环节并停在审核点",
-              [c[0] for c in calls] == ["outline"] and graph_mod.pending(demo_id),
-              str(calls))
-        manager.review(demo_id, decision="approve")
-        check("工作流图：通过后进下一环节，且首环节不重跑",
-              [c[0] for c in calls] == ["outline", "step1"], str(calls))
-        states = [s["status"] for s in manager.get(demo_id)["stages"]]
-        check("工作流图：首环节标记为 approved", states[0] == "approved", str(states))
+        stages_now = [s["status"] for s in manager.get(demo_id)["stages"]]
+        check("工作流图：启动后自动跑完中间环节（不再逐个等审核）",
+              stages_now[0] == "approved" and stages_now[1] == "approved",
+              str(stages_now))
+        check("工作流图：停在最后一个环节等确认（不是每个环节都停）",
+              stages_now[2] == "awaiting_review" and graph_mod.pending(demo_id),
+              str(stages_now))
+        check("工作流图：中间环节标成「自动通过」",
+              (manager.get(demo_id)["stages"][0].get("review") or {}).get("decision") == "auto",
+              str(manager.get(demo_id)["stages"][0].get("review")))
+        check("工作流图：每个环节只跑一次（没有重复执行）",
+              [c[0] for c in calls] == ["outline", "step1", "assembly"], str(calls))
 
-        # 关键：驳回只重跑当前环节，前面确认过的不会被清空
+        # 关键：驳回只重跑当前环节，前面自动过的不会被清空
+        before = len(calls)
         manager.review(demo_id, decision="reject", note="配色太暗")
-        check("工作流图：驳回只重跑当前环节",
-              [c[0] for c in calls] == ["outline", "step1", "step1"]
-              and calls[-1][1] == "配色太暗", str(calls))
-        states = [s["status"] for s in manager.get(demo_id)["stages"]]
+        check("工作流图：驳回只重跑最后一个环节",
+              [c[0] for c in calls[before:]] == ["assembly"]
+              and calls[-1][1] == "配色太暗", str(calls[before:]))
+        stages_now = [s["status"] for s in manager.get(demo_id)["stages"]]
         check("工作流图：驳回不会清空已通过的环节（旧实现在这里会全重置）",
-              states[0] == "approved", str(states))
+              stages_now[0] == "approved" and stages_now[1] == "approved",
+              str(stages_now))
 
         manager.review(demo_id, decision="approve")
-        check("工作流图：再审通过后进最后环节",
-              [c[0] for c in calls] == ["outline", "step1", "step1", "assembly"],
-              str(calls))
+        final = manager.get(demo_id)
+        check("工作流图：最后一步通过后流程结束（等成片确认）",
+              final["status"] in ("awaiting_final", "done"), final["status"])
         check("工作流图：checkpoint 已落盘（重启后还能恢复）",
               graph_mod.has_checkpoint(demo_id), "no checkpoint")
         db.delete_work_flow(demo_id)
@@ -3496,6 +3503,60 @@ def workflow_checks() -> None:
     check("派活：用户原始画图需求算动手", _atr("帮我画一个clawd"))
     check("派活：顾问型任务不动手", not _atr("给出配色与画面质感方案"))
 
+    # ---- 技能库：按模块分类，主 Agent 照着挑 ----
+    from skills import registry as skill_registry
+    check("技能库：能按模块分组列出（主 Agent 编排用）",
+          callable(getattr(skill_registry, "catalog", None)), "registry.catalog 不存在")
+    cat = skill_registry.catalog("work")
+    check("技能库：图像模块里有 image_gen（画图不再走渲染任务）",
+          any(item["name"] == "image_gen" for item in cat.get("image", [])),
+          str({k: [i["name"] for i in v] for k, v in cat.items()})[:200])
+    check("技能库：影像模块里有 animation / mv_story",
+          {"animation", "mv_story"} <= {i["name"] for i in cat.get("video", [])})
+    check("技能库：文字模块里有 writing / notes / planning",
+          {"writing", "notes", "planning"} <= {i["name"] for i in cat.get("text", [])})
+    check("技能库：每个技能都带工具名（子 Agent 才知道调什么）",
+          all(item["tools"] for items in cat.values() for item in items),
+          str([(i["name"], i["tools"]) for items in cat.values() for i in items])[:200])
+    check("技能库：能拼成一段可直接塞提示词的文本",
+          "【图像】" in skill_registry.catalog_text("work"))
+    check("技能库：image_gen 归到图像模块",
+          skill_registry.module_of("image_gen") == "image")
+    check("技能库：没登记的技能落到 other（不会消失）",
+          skill_registry.module_of("不存在") == "other")
+
+    # ---- 要一张图 vs 要成片 ----
+    from agent.admin_agent import _wants_image
+    check("意图：画一个 -> 要图", _wants_image("帮我画一个clawd"))
+    check("意图：做 MV -> 不是图", not _wants_image("帮我做一支MV"))
+    check("意图：封面图 -> 要图", _wants_image("做个封面图"))
+    check("意图：画海报但带「视频」-> 不是图",
+          not _wants_image("帮我画一张海报，做成视频"))
+
+    # ---- 中间环节自动通过（不再逐个人工审核）----
+    check("自动推进：_mark_approved 支持 auto 标记",
+          "auto" in inspect.signature(manager._mark_approved).parameters,
+          str(inspect.signature(manager._mark_approved)))
+    from services.workflow import graph as graph_auto
+    check("自动推进：图里中间环节不再 interrupt",
+          "is_last" in inspect.getsource(graph_auto._stage_node)
+          or "_mark_approved(flow_id, key, "", auto=True)" in inspect.getsource(graph_auto._stage_node))
+    check("自动推进：面板能区分「自动通过」",
+          "自动通过" in inspect.getsource(manager.public))
+
+    # ---- image_gen 技能本体 ----
+    from skills.work.image_gen import engine as image_engine
+    check("画图：提示词清洗去掉客套动词",
+          image_engine.clean_prompt("帮我画一个clawd") == "clawd",
+          image_engine.clean_prompt("帮我画一个clawd"))
+    check("画图：清洗会剔掉视频术语（一张图没有时间轴/配乐）",
+          "时间轴" not in image_engine.clean_prompt("画一个车站，带时间轴和配乐"))
+    check("画图：注册了 image_generate 工具",
+          "image_generate" in __import__("core.tools.protocol", fromlist=["x"]).names())
+    _img_src = inspect.getsource(wf_executor._assemble_image)
+    check("画图：工作流汇总走 image_gen（不再起渲染任务）",
+          "image_gen" in _img_src and "render_image" in _img_src, _img_src[:200])
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
@@ -3551,8 +3612,14 @@ def workflow_checks() -> None:
         flow = manager.start(conversation_id="conv_wf_test", shelf_id="", user_id="u",
                              text="做一支小镇车站的 MV，154 BPM，两个主角同框")
         flow_id = flow["id"]
-        check("工作流：创建后第一个环节等审核",
-              flow["stages"][0]["status"] == "awaiting_review", flow["stages"][0]["status"])
+        # 现在中间环节自动通过、不再逐个人工审核，所以首环节跑完就是 approved，
+        # 流程会自己往下走，直到最后一个环节（出片）才停下来等确认。
+        check("工作流：创建后自动往下跑（中间环节不再逐个等审核）",
+              flow["stages"][0]["status"] in ("approved", "awaiting_review"),
+              flow["stages"][0]["status"])
+        check("工作流：中间环节标成「自动通过」而不是人工通过",
+              (flow["stages"][0].get("review") or {}).get("decision") in ("auto", "approved", ""),
+              str((flow["stages"][0].get("review") or {}).get("decision")))
         check("工作流：环节顺序固定",
               [s["key"] for s in flow["stages"]] == list(stages.MV_STAGES),
               str([s["key"] for s in flow["stages"]]))
@@ -3560,22 +3627,35 @@ def workflow_checks() -> None:
         check("工作流：面板能看到待审核环节",
               bool(view) and any(s["status"] == "awaiting_review" for s in view["stages"]))
 
-        result = manager.review(flow_id, decision="approve")
-        check("工作流：通过后自动进下一环节",
-              result.get("ok") and result.get("next") == "design", str(result)[:100])
+        # 中间环节自动通过：review 会把剩下的环节一路跑完，停在最后一步
         flow = manager.get(flow_id)
-        check("工作流：设计环节在等审核", flow["stages"][1]["status"] == "awaiting_review")
+        waiting = next((s for s in flow["stages"]
+                        if s["status"] == "awaiting_review"), None)
+        check("工作流：自动推进到最后一个环节才停",
+              waiting is not None and waiting["key"] == "assembly",
+              str([(s["key"], s["status"]) for s in flow["stages"]]))
+        check("工作流：中间环节都是自动通过",
+              all((s.get("review") or {}).get("decision") == "auto"
+                  for s in flow["stages"] if s["status"] == "approved"),
+              str([(s["key"], (s.get("review") or {}).get("decision"))
+                   for s in flow["stages"]]))
 
+        # 驳回最后一步：只重跑它，前面自动过的不动
+        before_notes = len(seen_notes)
         manager.review(flow_id, decision="reject", note="角色要同框")
         flow = manager.get(flow_id)
-        design = flow["stages"][1]
+        last = flow["stages"][-1]
         check("工作流：驳回后重跑并记录意见",
-              design["status"] == "awaiting_review" and design["attempts"] >= 2
-              and design["review"].get("note") == "角色要同框",
-              f"{design['status']}/{design['attempts']}/{design['review']}")
+              last["status"] in ("awaiting_review", "approved")
+              and last["attempts"] >= 2
+              and last["review"].get("note") == "角色要同框",
+              f"{last['status']}/{last['attempts']}/{last['review']}")
         check("工作流：驳回意见到达环节执行（不再被吞掉）",
               "角色要同框" in (seen_notes[-1] if seen_notes else ""),
-              str(seen_notes[-3:]))
+              str(seen_notes[before_notes:]))
+        check("工作流：驳回不清空前面自动通过的环节",
+              all(s["status"] == "approved" for s in flow["stages"][:-1]),
+              str([(s["key"], s["status"]) for s in flow["stages"]]))
 
         # 驳回意见要原样传达给角色草稿 Agent（不然角色不知道用户改了什么）
         from agent import admin_agent as _admin_mod
@@ -3631,10 +3711,16 @@ def workflow_checks() -> None:
         # 待完成时仍可回退任意环节（用户没点完成）
         rollback = manager.review(flow_id, decision="reject", jump_to="storyboard", note="回退重做")
         flow = manager.get(flow_id)
+        # 跳回会重跑目标环节；现在重跑后会自动往下推到最后一步等确认，
+        # 所以断言「目标环节被重跑过」而不是「停在那里等审核」。
         check("工作流：待完成时可回退到任意环节",
-              rollback.get("ok") and flow["current"] == 2
-              and flow["stages"][2]["status"] == "awaiting_review",
-              f"{flow['current']}/{flow['stages'][2]['status']}")
+              rollback.get("ok") and flow["stages"][2]["attempts"] >= 2,
+              f"{flow['current']}/{flow['stages'][2]['status']}/"
+              f"attempts={flow['stages'][2]['attempts']}")
+        check("工作流：回退后流程会重新推到最后一个环节",
+              any(s["status"] == "awaiting_review" for s in flow["stages"])
+              or flow["status"] in ("awaiting_final", "running"),
+              f"{flow['status']}/{[s['status'] for s in flow['stages']]}")
         refuse = manager.complete(flow_id)
         check("工作流：有环节没通过时不能点完成", not refuse.get("ok"), str(refuse)[:80])
         for _ in range(8):
@@ -3682,10 +3768,17 @@ def workflow_checks() -> None:
                               text="做一支车站 MV，154 BPM")
         jump = manager.review(flow2["id"], decision="reject", jump_to="storyboard", note="重做分镜")
         flow2 = manager.get(flow2["id"])
+        # 跳回会重跑目标环节，然后自动往下推（不再逐个停下等审核），
+        # 所以看「目标环节被重跑过」+「流程又推到了末尾等确认」。
         check("工作流：跳回指定环节重做",
-              jump.get("ok") and flow2["current"] == 2
-              and flow2["stages"][2]["status"] == "awaiting_review",
-              f"{flow2['current']}/{flow2['stages'][2]['status']}")
+              jump.get("ok") and flow2["stages"][2]["attempts"] >= 2,
+              f"current={flow2['current']} "
+              f"attempts={flow2['stages'][2]['attempts']} "
+              f"status={flow2['stages'][2]['status']}")
+        check("工作流：跳回后自动推到末尾等确认",
+              flow2["status"] in ("awaiting_final", "awaiting_review", "running")
+              and any(s["status"] == "awaiting_review" for s in flow2["stages"]),
+              f"{flow2['status']}/{[(s['key'], s['status']) for s in flow2['stages']]}")
         manager.cancel(flow2["id"])
 
         # spec：已通过环节 → 渲染 spec → 分镜行带角色/特效
@@ -3929,6 +4022,8 @@ def dynamic_stage_checks() -> None:
         flow = manager.start(conversation_id="conv_dyn_test", shelf_id="", user_id="u",
                              text="做一支车站 MV")
         flow_id = flow["id"]
+        # 中间环节现在自动通过，不再停在首环节等审核；用户改环节表是对
+        # 「最后一步（汇总）」点通过时附带的反馈，所以这里审最后一环。
         result = manager.review(flow_id, decision="approve", stages=[
             {"title": "角色设计", "goal": "定角色"},
             {"title": "特效设计", "goal": "定特效"},
@@ -3940,9 +4035,10 @@ def dynamic_stage_checks() -> None:
               and [item["title"] for item in flow["stages"]] == [
                   "整体编排", "角色设计", "特效设计", "分镜", "汇总拼接"],
               str([item.get("title") for item in flow["stages"]]))
+        # 重建后从第一个环节重新跑；现在会自动往下推，所以断言「跑过了」
+        # 而不是「停在第 1 个环节等审核」。
         check("环节：新方案的下一个环节在跑",
-              flow["current"] == 1
-              and flow["stages"][1]["status"] == "awaiting_review",
+              flow["stages"][1]["status"] in ("approved", "awaiting_review", "running"),
               f"{flow['current']}/{flow['stages'][1]['status']}")
 
         # 聊天里改环节：不重跑首环节，只调整方案

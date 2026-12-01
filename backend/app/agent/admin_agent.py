@@ -48,6 +48,9 @@ _PLAN_PROMPT = """你是工作模式的管理员 Agent，负责统筹一个「�
 群里的角色（各自有专长和记忆，你看不到他们的完整记忆，但能看到共享工作记忆）：
 {roster}
 
+**这台机器现在可用的技能（按模块分好，派活时指明用哪个）**：
+{skills}
+
 这个对话已有的工作记忆（含各角色汇报）：
 {notes}
 
@@ -196,6 +199,30 @@ def _limits_note(text: str) -> str:
     ) + "做不到，已用画面元素近似表达。）"
 
 
+#: 只要一张图的需求词（和 workflow.manager._IMAGE_HINTS 保持一致）
+_IMAGE_WORDS = (
+    "画一", "画个", "画张", "画一个", "画一张", "帮我画", "给画", "画一下",
+    "绘制", "生成图", "出图", "做图", "一张图", "图片", "插画", "立绘",
+    "海报", "封面", "头像", "壁纸", "表情包", "配图", "改图", "抠图",
+)
+
+#: 出现这些说明要的是会动的东西，不是单张图
+_MOTION_WORDS = ("MV", "mv", "视频", "动画", "成片", "短片", "镜头", "分镜",
+                 "歌词", "配乐", "BPM", "bpm", "时间轴", "渲染成片")
+
+
+def _wants_image(text: str) -> bool:
+    """这句任务是不是「要一张静态图」（而不是成片）。
+
+    给角色决策兜底用：模型有时把「画一个 clawd」当成要成片，
+    起一个渲染任务，用户拿到一支视频却不是一张图。
+    """
+    body = str(text or "")
+    if not any(word in body for word in _IMAGE_WORDS):
+        return False
+    return not any(word in body for word in _MOTION_WORDS)
+
+
 def _asks_to_render(text: str) -> bool:
     """任务里既有产出物、又有「动手做」的动词，才算真的要起渲染任务。
 
@@ -227,6 +254,9 @@ _ROLE_DECIDE_PROMPT = """你是执行者「{name}」（{role}），主 Agent 把
 
 先想清楚：这件事你直接回答/汇报，还是需要调用工具？你有四个工具：
 
+- image_generate：**画一张静态图**（action="image"，给 prompt）：插画/海报/
+  封面/头像/立绘。用户要「一张图」就走它，**不要**用 animation——
+  那是出片子的，用户会拿到一支视频而不是一张图
 - animation_start：起一个氛围动画/MV（action="animation"）
 - story_mv_start：起一个**剧情向** MV（action="story"）：人物剪影、火车进出站、
   电视/锦鲤、字幕划改这类叙事需求走它
@@ -236,9 +266,9 @@ _ROLE_DECIDE_PROMPT = """你是执行者「{name}」（{role}），主 Agent 把
 
 只输出 JSON：
 {{"thought": "一句话",
-  "action": "reply" | "animation" | "story" | "status" | "rerender",
+  "action": "reply" | "image" | "animation" | "story" | "status" | "rerender",
   "job_id": "action=status/rerender 时必填",
-  "prompt": "action=animation/rerender 时写清楚要做什么（可含风格/时长/段落）"}}
+  "prompt": "action=image/animation/rerender 时写清楚要做什么"}}
 
 你查任务用 action="status"（给 job_id），改已渲染任务用 action="rerender"
 （给 job_id，可带新 prompt）；你**看不了关键帧/截图**，别声称核对过画面。
@@ -691,15 +721,17 @@ async def _role_react(
     thought = str(decision.get("thought") or "").strip()
     # 起任务的三条路（animation / story / rerender）都要受 allow_tool 管：
     # 工作流已经接管，或本轮已有角色起过任务时，一律只汇报。
-    if not allow_tool and action in ("animation", "story", "rerender"):
+    if not allow_tool and action in ("animation", "story", "rerender", "image"):
         action = "reply"
         thought = thought or "本轮已有任务在跑（或工作流已接管），我只汇报方案"
     # 模型有时把「做 MV」当成「聊方案」，任务里明明写着渲染/分镜还选 reply。
     # 这种硬需求直接改走工具，不让它用一段话把活糊过去。
-    if (allow_tool and action not in ("animation", "story", "status", "rerender")
+    if (allow_tool and action not in ("animation", "story", "status", "rerender", "image")
             and _asks_to_render(task)):
-        action = "animation"
-        thought = thought or "这是产出需求，直接调动画工具"
+        # 要一张图就别起渲染任务：用户会拿到一支视频而不是一张图
+        action = "image" if _wants_image(task) else "animation"
+        thought = thought or ("这是要一张图，直接出图"
+                              if action == "image" else "这是产出需求，直接调动画工具")
     job_id = str(decision.get("job_id") or "").strip()
     if action in ("status", "rerender") and not job_id:
         # 没给任务号：从共享笔记里捞一个最近的任务号
@@ -725,6 +757,29 @@ async def _role_react(
             "agent": member.get("name") or "",
             "action": "rerender",
             "thought": thought or "按新需求重渲",
+            "report": report,
+            "jobs": [],
+        }
+
+    if action == "image":
+        tool_prompt = str(decision.get("prompt") or task).strip()
+        try:
+            from skills.work.image_gen import engine as image_engine
+
+            result = await asyncio.to_thread(
+                image_engine._tool_image_generate, {"prompt": tool_prompt}
+            )
+        except Exception as exc:  # noqa: BLE001 - 出图失败要如实汇报
+            logger.exception("管理员：出图失败")
+            result = {"ok": False, "error": str(exc)}
+        if result.get("ok"):
+            report = f"已出图：{result.get('summary') or tool_prompt[:60]}"
+        else:
+            report = f"想画图但没成功：{result.get('error') or '未知原因'}"
+        return {
+            "agent": member.get("name") or "",
+            "action": "image",
+            "thought": thought or "这是要一张图，直接出图",
             "report": report,
             "jobs": [],
         }
@@ -785,6 +840,22 @@ async def _role_react(
 # ---------------------------------------------------------------------------
 # 管理员主循环
 # ---------------------------------------------------------------------------
+def _skill_catalog() -> str:
+    """这台机器现在能用的技能，按模块分组（给规划提示用）。
+
+    主 Agent 得知道「有什么工具」才谈得上「派活时指明用哪个」。
+    以前它只能凭角色描述猜，猜错了就派给一个没有该工具的角色，
+    角色回一句「我没有权限」，用户什么也拿不到。
+    """
+    try:
+        from skills import registry
+
+        return registry.catalog_text("work") or "（没有可用技能）"
+    except Exception:  # noqa: BLE001 - 读不到清单不能挡住规划
+        logger.exception("管理员：读取技能目录失败")
+        return "（技能目录读取失败）"
+
+
 def _roster(members: list[dict]) -> str:
     lines = []
     for member in members[:24]:
@@ -863,6 +934,7 @@ async def run(
             [{"role": "user", "content": _PLAN_PROMPT.format(
                 text=cleaned, roster=roster, notes=notes or "（空）",
                 long_term=long_term or "（空）", max_steps=MAX_STEPS,
+                skills=_skill_catalog(),
             )}],
         ))
     except Exception:  # noqa: BLE001

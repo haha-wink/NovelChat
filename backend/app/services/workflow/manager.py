@@ -245,7 +245,10 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
             "title": stage.get("title"),
             "status": stage.get("status"),
             "artifacts": stage.get("artifacts") or [],
-            "status_label": stage_defs.status_label(stage.get("status")),
+            "status_label": (
+                # 流程自动推进的环节在面板上要能和「人工通过」区分开
+                "自动通过" if str((stage.get("review") or {}).get("decision")) == "auto"
+                else stage_defs.status_label(stage.get("status"))),
             "summary": stage.get("summary") or "",
             "attempts": int(stage.get("attempts") or 0),
             "review": stage.get("review") or {},
@@ -457,8 +460,13 @@ def _run_stage_sync(flow_id: str, stage_key: str, *, note: str = "") -> None:
                         status="awaiting_review")
 
 
-def _mark_approved(flow_id: str, stage_key: str, note: str = "") -> None:
-    """环节通过：标记 approved 并推进游标。"""
+def _mark_approved(flow_id: str, stage_key: str, note: str = "",
+                   *, auto: bool = False) -> None:
+    """环节通过：标记 approved 并推进游标。
+
+    ``auto=True`` 是流程自己往下走（中间环节不再逐个人工审核），
+    面板上要显示成「自动通过」而不是「你点过通过」。
+    """
     flow = get(flow_id)
     if not flow:
         return
@@ -468,7 +476,11 @@ def _mark_approved(flow_id: str, stage_key: str, note: str = "") -> None:
         return
     stage = stages[index]
     stage["status"] = "approved"
-    stage["review"] = {"decision": "approved", "note": str(note or "")[:800], "at": _now()}
+    stage["review"] = {
+        "decision": "auto" if auto else "approved",
+        "note": str(note or "")[:800],
+        "at": _now(),
+    }
     # 游标：还有下一个就指向下一个；已经是最后一个就停在原地。
     next_index = index + 1 if index + 1 < len(stages) else index
     db.update_work_flow(flow_id, stages=stages, current=next_index, status="running")
@@ -558,6 +570,14 @@ def _mark_jumped(flow_id: str, stage_key: str, note: str = "") -> None:
                                "at": _now()}
     db.update_work_flow(flow_id, stages=stages, current=index, status="running")
     logger.info("工作流 %s 跳回 %s 重做（其后环节重置）", flow_id, stage_key)
+    # 重跑目标环节后要**接着往下推**：只重置不重跑，后面的环节会永远停在 pending，
+    # 用户看到「还有环节没通过」却没有任何按钮可点。异步推，不阻塞这次请求。
+    try:
+        from services.workflow import graph
+
+        graph._advance_next(get(flow_id) or {})
+    except Exception:  # noqa: BLE001 - 推不动就等用户手动点，别让跳回失败
+        logger.exception("工作流 %s：跳回后自动推进失败", flow_id)
 
 
 def _mark_awaiting_final(flow_id: str) -> None:
@@ -678,11 +698,16 @@ def _review_via_graph(
         return {"ok": False, "error": f"没有这个环节：{stage_key}"}
     stage = stages[index]
 
-    # 首环节通过时，如果用户对环节拆分有反馈：先重建环节表，再重建图
-    if decision == "approve" and not jump_to and index == 0 and plan_from_user:
-        rebuilt = [stage] + stage_defs.build_plan(plan_from_user)[1:-1] \
-            + [stage_defs.build_plan(plan_from_user)[-1]]
-        stage["status"] = "approved"
+    # 用户对环节拆分有反馈：重建环节表，再重建图。
+    # 以前只在「审首环节」时接受反馈——但中间环节现在自动通过、不再停下等审核，
+    # 用户实际能点的只剩最后一步，反馈就永远传不进来了。
+    if decision == "approve" and not jump_to and plan_from_user:
+        plan_stages = stage_defs.build_plan(plan_from_user)
+        head = dict(stages[0]) if stages else {}
+        head["status"] = "approved"
+        head.setdefault("review", {"decision": "auto", "note": "", "at": _now()})
+        rebuilt = [head] + plan_stages[1:-1] + [plan_stages[-1]]
+        stage = head
         stage["review"] = {"decision": "approved", "note": note, "at": _now()}
         db.update_work_flow(flow_id, stages=rebuilt, current=1, status="running")
         graph_mod.drop_graph(flow_id)

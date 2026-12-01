@@ -162,7 +162,18 @@ def _stage_node(flow_id: str, key: str):
                 return {"status": "failed", "index": index,
                         "error": str(stage.get("summary") or "环节失败")}
 
-        # ---- 唯一审核点：图在这里停住，等用户通过/驳回 ----
+        # ---- 自动推进：中间环节不拦人 ----
+        # 用户要的是「按 LangGraph 跑完，最后看结果」，不是每一步都点「通过」。
+        # 所以除了最后一个环节（汇总拼接 = 出片），其余环节跑完直接标 approved 放行；
+        # 想中途改，可以在面板上对某个环节点「重做」，那会走 _run_from 重跑该环节。
+        stages_now = flow.get("stages") or []
+        is_last = index >= len(stages_now) - 1
+        if not is_last and str(stage.get("status") or "") not in ("approved",):
+            manager_mod._mark_approved(flow_id, key, "", auto=True)
+            return {"index": index, "decision": "approve", "note": "",
+                    "status": "running"}
+
+        # ---- 唯一审核点：最后一步在这里停住，等用户确认/驳回 ----
         answer = interrupt({
             "flow_id": flow_id,
             "stage": key,
@@ -485,22 +496,41 @@ def _advance_next(flow: dict, *, note: str = "") -> None:
     if all(str(s.get("status")) == "approved" for s in stages):
         manager_mod._mark_awaiting_final(flow_id)
         return
-    nxt = next((i for i, s in enumerate(stages)
-                if str(s.get("status")) in ("pending", "running", "rejected")), None)
-    if nxt is None:
-        return
-    try:
-        _run_from(fresh, nxt, note=note)
-    except Exception:  # noqa: BLE001
-        logger.exception("拉起下一环节失败：%s", flow_id)
-        return
-    after = manager_mod.get(flow_id) or {}
-    stages_after = after.get("stages") or []
-    if nxt < len(stages_after) and str(
-            stages_after[nxt].get("status")) in ("running", "pending", "rejected"):
-        stages_after[nxt]["status"] = "awaiting_review"
-        db.update_work_flow(flow_id, stages=stages_after, current=nxt,
-                            status="awaiting_review")
+    # 自动往下跑：中间环节跑完直接过，直到最后一个环节（出片）才停下来等确认。
+    # 用户要的是「按 LangGraph 跑完看结果」，不是每一步点一次通过。
+    for _ in range(len(stages) + 1):
+        fresh = manager_mod.get(flow_id) or {}
+        stages = fresh.get("stages") or []
+        if not stages:
+            return
+        if any(str(s.get("status")) == "awaiting_review" for s in stages):
+            return
+        if all(str(s.get("status")) == "approved" for s in stages):
+            manager_mod._mark_awaiting_final(flow_id)
+            return
+        nxt = next((i for i, s in enumerate(stages)
+                    if str(s.get("status")) in ("pending", "running", "rejected")), None)
+        if nxt is None:
+            return
+        try:
+            _run_from(fresh, nxt, note=note)
+        except Exception:  # noqa: BLE001
+            logger.exception("拉起下一环节失败：%s", flow_id)
+            return
+        after = manager_mod.get(flow_id) or {}
+        stages_after = after.get("stages") or []
+        if nxt >= len(stages_after):
+            return
+        state = str(stages_after[nxt].get("status") or "")
+        if state in ("running", "pending", "rejected"):
+            # 这一环没跑出结果：停下来等审核，别继续往下推
+            stages_after[nxt]["status"] = "awaiting_review"
+            db.update_work_flow(flow_id, stages=stages_after, current=nxt,
+                                status="awaiting_review")
+            return
+        # 是最后一个环节、且跑完了 -> 停在这里等用户确认成片
+        if nxt >= len(stages_after) - 1:
+            return
 
 
 def _reset_thread(flow_id: str) -> None:

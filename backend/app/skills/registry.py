@@ -161,6 +161,72 @@ def unavailable(mode: str = "chat") -> list[dict]:
     return result
 
 
+#: 技能 -> 模块。主 Agent 按模块挑技能，比让它面对一长串名字可靠得多。
+#: 新技能没登记时落到 ``other``，不会因为漏填而消失。
+MODULES: dict[str, tuple[str, str]] = {
+    # 模块名 -> (中文标题, 交付什么)
+    "text": ("文字", "一段可读的文字"),
+    "image": ("图像", "一张静态图"),
+    "video": ("影像", "一支会动的成片"),
+    "design": ("设计", "出片前的结构化设计稿"),
+    "companion": ("陪伴", "一段情绪支持回复"),
+}
+
+_SKILL_MODULE: dict[str, str] = {
+    "writing": "text",
+    "notes": "text",
+    "planning": "text",
+    "image_gen": "image",
+    "animation": "video",
+    "mv_story": "video",
+    "character_design": "design",
+    "fx_scene": "design",
+    "comfort": "companion",
+    "steady": "companion",
+    "suggest": "companion",
+}
+
+
+def module_of(name: str) -> str:
+    return _SKILL_MODULE.get(str(name or ""), "other")
+
+
+def catalog(mode: str = "work") -> dict[str, list[dict]]:
+    """按模块分组的技能清单（给主 Agent 编排、给子 Agent 查工具）。
+
+    只列**这台机器现在能用**的技能：缺 node/chrome 的技能列出来也没用，
+    主 Agent 会照着派活，角色再回一句「我没有权限」。
+    """
+    grouped: dict[str, list[dict]] = {key: [] for key in MODULES}
+    grouped.setdefault("other", [])
+    for skill in available(mode):
+        module = module_of(skill.name)
+        grouped.setdefault(module, []).append({
+            "name": skill.name,
+            "description": str(getattr(skill, "description", "") or ""),
+            # steps 形如 [("image_generate", {...})]：取工具名
+            "tools": [str(step[0]) for step in (getattr(skill, "steps", None) or [])
+                      if isinstance(step, (list, tuple)) and step],
+        })
+    return {key: items for key, items in grouped.items() if items}
+
+
+def catalog_text(mode: str = "work") -> str:
+    """把清单拼成一段可直接塞进提示词的文本。"""
+    grouped = catalog(mode)
+    if not grouped:
+        return ""
+    lines: list[str] = []
+    for key, items in grouped.items():
+        title, delivers = MODULES.get(key, (key, ""))
+        head = f"【{title}】" + (f"（交付：{delivers}）" if delivers else "")
+        lines.append(head)
+        for item in items:
+            tools = f" 工具：{'、'.join(item['tools'])}" if item["tools"] else ""
+            lines.append(f"- {item['name']}：{item['description']}{tools}")
+    return "\n".join(lines)
+
+
 def choose(signals: dict, *, mode: str = "chat") -> Optional[Skill]:
     """在该模式的技能里挑分最高的一个。"""
     best: Optional[Skill] = None
