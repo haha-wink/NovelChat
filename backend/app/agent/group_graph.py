@@ -288,6 +288,9 @@ async def prepare_node(state: GroupState) -> dict:
 
     if workflow_reply:
         if workflow_flow:
+            # 管理员的结论挂在面板上（用户要求「管理员的总结也在工作流面板」）：
+            # 面板里能看到「这一环做了什么 + 管理员怎么说」，不用在两处对照。
+            workflow_flow = {**workflow_flow, "admin_note": workflow_reply}
             _emit({"type": "workflow", "flow": workflow_flow})
         db.add_chat_turn(
             shelf_id=shelf_id,

@@ -234,6 +234,36 @@ def stage_text(data: dict) -> str:
     return "\n".join(lines)
 
 
+def _admin_note(flow: dict) -> str:
+    """管理员的结论：用当前环节的状态拼一句人话。
+
+    面板上要能看到「管理员怎么说」，用户不用在聊天记录和面板之间对照。
+    """
+    stages = flow.get("stages") or []
+    if not stages:
+        return ""
+    index = int(flow.get("current") or 0)
+    current = stages[index] if 0 <= index < len(stages) else stages[-1]
+    done = sum(1 for item in stages if str(item.get("status")) == "approved")
+    total = len(stages)
+    status = str(flow.get("status") or "")
+
+    head = f"我把这个任务拆成了 {total} 个环节：" + " → ".join(
+        str(item.get("title") or "") for item in stages) + "。"
+    if status == "done":
+        return head + "所有环节都通过了，成片可以交付。"
+    if status == "cancelled":
+        return head + "这个任务已经取消。"
+    if status == "failed":
+        return head + "执行时出错了，可以点「重做」再试一次。"
+    body = f"已完成 {done}/{total} 个环节。"
+    if str(current.get("status")) == "awaiting_review":
+        summary = str(current.get("summary") or "").strip()
+        tail = f"当前「{current.get('title')}」：{summary}" if summary else ""
+        return f"{head}{body}{tail}"
+    return head + body
+
+
 def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
     """给前端/管理员的视图（data 体积大，默认只留摘要）。"""
     if not flow:
@@ -276,6 +306,9 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
         "id": flow.get("id"),
         "kind": flow.get("kind"),
         "title": flow.get("title"),
+        # 管理员总结：从流程状态现算，不依赖内存里传的字段——
+        # 面板刷新（重新拉 /workflow/list）时也要能看到，不然一刷新就没了。
+        "admin_note": str(flow.get("admin_note") or _admin_note(flow)),
         "task": flow.get("task"),
         "status": flow.get("status"),
         "current": int(flow.get("current") or 0),

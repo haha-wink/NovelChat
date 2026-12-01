@@ -3672,6 +3672,39 @@ def workflow_checks() -> None:
     check("技能库：planning 已移除（主 Agent 自己排期）",
           "planning" not in {s.name for s in _reg.all_skills()})
 
+    # ---- 面板：管理员总结也在面板里 ----
+    _note_flow = db.create_work_flow(
+        conversation_id="conv_admin_note", kind="image", title="画图", task="画图",
+        stages=[{"key": "outline", "title": "整体编排", "goal": "x", "status": "approved"},
+                {"key": "step1", "title": "画面设计", "goal": "x", "status": "approved"},
+                {"key": "assembly", "title": "汇总拼接", "goal": "x",
+                 "status": "awaiting_review", "summary": "已出图：粉色 clawd"}])
+    db.update_work_flow(_note_flow["id"], current=2, status="awaiting_review")
+    _note = manager.public(db.get_work_flow(_note_flow["id"]))
+    check("面板：管理员总结跟着流程走（刷新也不丢）",
+          bool(_note.get("admin_note")), str(_note.get("admin_note"))[:80])
+    check("面板：总结里写了拆成几个环节",
+          "3 个环节" in _note.get("admin_note", ""), _note.get("admin_note", "")[:60])
+    check("面板：总结里写了进度",
+          "2/3" in _note.get("admin_note", ""), _note.get("admin_note", "")[:80])
+    check("面板：总结里带上当前环节的结论",
+          "粉色 clawd" in _note.get("admin_note", ""), _note.get("admin_note", "")[:100])
+    db.delete_work_flow(_note_flow["id"])
+
+    # ---- 出图面板：图片要能显示（以前只有文字）----
+    _img_flow = db.create_work_flow(
+        conversation_id="conv_img_view", kind="image", title="画图", task="画图",
+        stages=[{"key": "assembly", "title": "汇总拼接", "goal": "x",
+                 "status": "awaiting_review",
+                 "data": {"kind": "image", "image": "images\\img_demo.png",
+                          "prompt": "粉色 clawd"}}])
+    _iv = manager.public(db.get_work_flow(_img_flow["id"]))
+    _stage = (_iv.get("stages") or [{}])[0]
+    check("面板：出图环节带图片 URL",
+          any("/api/workflow/image" in a["url"] for a in _stage.get("artifacts") or []),
+          str(_stage.get("artifacts")))
+    db.delete_work_flow(_img_flow["id"])
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

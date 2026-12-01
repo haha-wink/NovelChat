@@ -70,8 +70,6 @@
         </div>
       </div>
 
-      <WorkflowPanel v-if="mode === 'work'" />
-
       <div class="chat-container" ref="groupContainer">
         <div class="chat-messages">
           <div v-if="group.messages.length === 0" class="intro">
@@ -83,9 +81,8 @@
             </p>
           </div>
 
+          <template v-for="(message, index) in visibleGroupMessages" :key="index">
           <div
-            v-for="(message, index) in visibleGroupMessages"
-            :key="index"
             class="message-wrapper"
             :class="message.kind === 'user' ? 'user' : 'assistant'"
           >
@@ -163,7 +160,18 @@
               </div>
               <div v-if="message.kind === 'user'" class="avatar me">🧑</div>
             </template>
+
           </div>
+
+          <!-- 工作流面板：紧接用户那句需求**下面**，是消息的兄弟节点
+               （不能放进 .message-wrapper：那是横向 flex，会把面板挤到气泡右边）。
+               面板自己判断该不该显示（只挂最后一条用户消息下）。 -->
+          <WorkflowPanel
+            v-if="mode === 'work' && message.kind === 'user'"
+            inline
+            :after-index="index"
+          />
+          </template>
         </div>
       </div>
 

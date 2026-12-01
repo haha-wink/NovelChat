@@ -263,35 +263,69 @@ def build_spec(prompt: str, *, style: str = "", palette=None,
     body = str(prompt or "")
     text = f"{body} {style or ''}"
 
-    # 主体色：优先取「clawd/主体/角色」**前面**的颜色词——那才是给主体的。
-    # 整句第一个颜色词可能是背景色（「深蓝夜色里的一只 clawd」）。
-    body_color = ""
-    for anchor_word in ("clawd", "主体", "角色", "人物", "它"):
-        pos = body.lower().find(anchor_word)
-        if pos > 0:
-            head = body[max(0, pos - 12):pos]
-            body_color = _color_of(head, "")
-            if body_color:
-                break
-    if not body_color:
-        body_color = _color_of(body, "") or _color_of(text, "#c9855a")
-
-    # 背景色：明确说了「背景」就取背景后面的颜色词，否则跟主体拉开
-    bg = ""
-    for marker in ("背景", "底色", "背光"):
+    # ---- 主体色 vs 背景色：必须分开找，否则会搞反 ----
+    #
+    # 踩过的坑：提示词「一只粉色的 clawd…，浅奶油色纯色背景」里，
+    # 「clawd」**后面**还有个颜色词（奶油色）。上一版只取「clawd 前面 12 字」，
+    # 找不到就退回「整句第一个颜色词」——于是背景色被当成主体色，
+    # 画出来是棕色 clawd + 粉色背景，正好反了（用户截图里就是）。
+    #
+    # 正确做法：先把「背景/底色/留白」那段切出去，剩下的才是主体描述。
+    bg_markers = ("背景", "底色", "背板", "画布")
+    body_part, bg_part = body, ""
+    for marker in bg_markers:
         pos = body.find(marker)
         if pos >= 0:
-            bg = _color_of(body[pos:], "")
+            # 往前带一点，把「浅奶油色」这类定语包进来——但**只跨过颜色词本身**，
+            # 不能越过上一个分句。固定回退 10 字会把「浅粉背景」里的「粉」
+            # 切给背景段，主体就找不到颜色了（上一版正是这样翻车的）。
+            cut = pos
+            for sep in ("，", "。", "、", "；", ","):
+                before = body.rfind(sep, 0, pos)
+                if before >= 0:
+                    cut = max(cut, before + 1)
+                    break
+            else:
+                cut = max(0, pos - 4)
+            body_part, bg_part = body[:cut], body[cut:]
             break
+
+    def _nearest_color(segment: str, anchors: tuple) -> str:
+        """在 segment 里找离 anchors 最近的颜色词（长的词优先，避免「蓝」抢「深蓝」）。"""
+        best, best_dist = "", 10 ** 9
+        for word in sorted(_COLOR_WORDS, key=len, reverse=True):
+            pos = segment.find(word)
+            if pos < 0:
+                continue
+            dist = 10 ** 8
+            for anchor in anchors:
+                apos = segment.lower().find(anchor)
+                if apos >= 0:
+                    dist = min(dist, abs(pos - apos))
+            if dist < best_dist:
+                best, best_dist = word, dist
+        return _COLOR_WORDS.get(best, "")
+
+    body_color = _nearest_color(
+        body_part, ("clawd", "主体", "角色", "人物", "它", "小生物"))
+    if not body_color:
+        body_color = _color_of(body_part, "")
+    # 主体段里没颜色词（「一只 clawd，浅粉背景」）时，别退回去捡背景色：
+    # 用一个和背景能拉开的默认色。
+    if not body_color:
+        body_color = _color_of(text, "") if not bg_part else ""
+    if not body_color:
+        body_color = "#c9855a"
+
+    bg = _nearest_color(bg_part, ("背景", "底色", "背板", "画布")) if bg_part else ""
     if not bg:
-        # 没写背景就取一个和主体明显不同的深色，别让主体糊在背景里
+        # 没写背景：给个和主体明显不同的，别让主体糊进背景
         bg = "#f2ece0" if _is_light(body_color) else "#1b2a4a"
     if palette and len(palette) >= 2:
-        # 工作流给的配色优先（用户可能直接给了色板）
         bg = palette[0] if _is_light(str(palette[0])) == _is_light(bg) else bg
-    # 主体和背景撞色（都是深蓝）时把主体提亮一档，否则整个主体糊在背景里
+    # 主体和背景撞色时拉开一档
     if body_color.lower() == bg.lower():
-        body_color = "#e8a0b8" if _is_light(bg) is False else "#8a5a3a"
+        body_color = "#e8a0b8" if not _is_light(bg) else "#8a5a3a"
 
     decor = []
     for word, tag in _SCENE_WORDS.items():

@@ -1,5 +1,5 @@
 <template>
-  <div v-if="shownFlows.length && !hidden" class="workflow-stack">
+  <div v-if="shouldShow" class="workflow-stack" :class="{ 'is-inline': inline }">
     <p v-if="shownFlows.length > 1" class="wf-stack-head">
       🧭 {{ shownFlows.length }} 个任务在跑（每个任务独立审核，互不影响）
       <button class="wf-close" title="全部收起" @click="hidden = true">×</button>
@@ -21,6 +21,11 @@
           @click="collapse(flow)"
         >×</button>
       </header>
+
+      <!-- 管理员的总结：面板里也要有，用户不用在聊天记录和面板之间来回对照 -->
+      <p v-if="flow.admin_note" class="wf-admin-note">
+        <span class="wf-admin-tag">管理员</span>{{ flow.admin_note }}
+      </p>
 
       <ol class="wf-stages">
         <li
@@ -77,18 +82,8 @@
       </details>
 
       <div v-if="currentOf(flow)" class="wf-current" :class="{ 'is-text': isTextFlow(flow) }">
-        <!-- 文字类环节：上面是成果正文，下面才是修改意见 -->
-        <article v-if="isTextFlow(flow)" class="wf-text">
-          <p class="wf-text-summary">{{ currentOf(flow).summary }}</p>
-          <pre class="wf-text-body">{{ currentOf(flow).text }}</pre>
-        </article>
-        <p v-else class="wf-summary">{{ currentOf(flow).summary || '（还没有结论）' }}</p>
-
-        <p
-          v-if="currentOf(flow).review?.note"
-          class="wf-note"
-        >按你的意见调整：{{ currentOf(flow).review.note }}</p>
-
+        <!-- 图片是这一环的成果，放最上面：用户先看画，再读说明，最后写意见。
+             以前图在文字下面，图一高就把上面的说明盖住了。 -->
         <div v-if="currentOf(flow).artifacts?.length" class="wf-artifacts">
           <a
             v-for="artifact in currentOf(flow).artifacts"
@@ -103,6 +98,18 @@
             <span>{{ artifact.label }}</span>
           </a>
         </div>
+
+        <!-- 文字类环节：成果正文（图片任务这一块通常只是说明） -->
+        <article v-if="isTextFlow(flow)" class="wf-text">
+          <p class="wf-text-summary">{{ currentOf(flow).summary }}</p>
+          <pre class="wf-text-body">{{ currentOf(flow).text }}</pre>
+        </article>
+        <p v-else class="wf-summary">{{ currentOf(flow).summary || '（还没有结论）' }}</p>
+
+        <p
+          v-if="currentOf(flow).review?.note"
+          class="wf-note"
+        >按你的意见调整：{{ currentOf(flow).review.note }}</p>
 
         <details v-if="currentOf(flow).data_preview && !isTextFlow(flow)" class="wf-data">
           <summary>本环节产物</summary>
@@ -189,6 +196,13 @@
 </template>
 
 <script setup>
+const props = defineProps({
+  //: 内联模式：面板跟着对话走（紧接用户那句需求下面），不钉在界面顶部
+  inline: { type: Boolean, default: false },
+  //: 这条消息在列表里的下标。内联时只有「最后一条用户消息」下面挂面板，
+  //: 否则每条用户消息下面都长一个面板出来。
+  afterIndex: { type: Number, default: -1 },
+})
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 
 import { useApp } from '../stores/app.js'
@@ -218,6 +232,25 @@ const NOTE_MAX_ROWS = 7
 let timer = null
 
 const shownFlows = computed(() => flows.value.filter((item) => !collapsed[item.id]))
+
+//: 面板挂在哪儿。内联模式下它长在某条用户消息下面，
+//: 只有「最后一条用户消息」该挂——否则每条需求下面都冒出一个面板。
+const lastUserIndex = computed(() => {
+  let last = -1
+  const list = (group && group.messages) || []
+  list.forEach((item, index) => {
+    if (item.kind === 'user') last = index
+  })
+  return last
+})
+
+const shouldShow = computed(() => {
+  if (!shownFlows.value.length || hidden.value) return false
+  if (!props.inline) return true
+  // afterIndex 没传（老用法）就当顶部固定面板处理
+  if (props.afterIndex < 0) return true
+  return props.afterIndex === lastUserIndex.value
+})
 
 //: 正在被审核的那个流程（高亮用）：第一个待审核的，没有就第一个
 const activeFlowId = computed(() => {
