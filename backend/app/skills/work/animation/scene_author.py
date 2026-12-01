@@ -18,11 +18,14 @@ painted-animation 的效果来自「每个镜头都是一段手写场景代码�
 from __future__ import annotations
 
 import json
+import logging
 import re
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 #: 单次输出上限
 MAX_CHUNK_BYTES = 45000
@@ -92,10 +95,45 @@ castFigure(c, x, y, u, { ...clawd 参数 })  // 在 (x,y) 地面点画一个角�
   两个角色同框时左右错开（例如 x=W*0.36 / W*0.64），不要叠在一起；
   分镜 row 里写了哪些角色（cast 字段），这一镜就必须把每个角色各画一次。
 
+## 场景图元库 SCENERY（**优先用它，不要自己画站台/铁轨/列车**）
+已经装好一套固定部件，全片共用同一套比例和笔触。直接调用，不要重写：
+  SCENERY.sky('night'|'dusk'|'day'|'indoor', {horizonOp})
+  SCENERY.moon(x=.78, y=.16, r=62, {glow,seed})       // 含月海斑纹
+  SCENERY.stars(t, {count:28, scale:1})               // 会自己闪烁
+  SCENERY.meteor(p, ax,ay,bx,by, {sw,col,r})          // 流星 p=0..1
+  SCENERY.ridge({y:.58, amp:.06, col, op, fillOp, seed})   // 远山脊
+  SCENERY.town({y:.62, col, houses:7})                // 城镇剪影+暖窗
+  SCENERY.platform({top:.70})                          // 站台地面+边缘高光+瓷砖
+  SCENERY.rails({y:.885})                              // 铁轨+枕木
+  SCENERY.stationHouse({x:.02,y:.50,w:.36,h:.20})      // 站房+挑檐+候车窗
+  SCENERY.lamp(x=.18, {baseY:.70, topY:.46, flick:1})  // 站灯+光斑
+  SCENERY.train(p, {y:.60,w:.55,h:.14})                // p=0..1 开过；p=-1 静止(给 {x})
+  SCENERY.window({x,y,w,h, rain:true, outside:true, frame:1})  // 车窗（含雨丝/窗外灯）
+  SCENERY.carriageInterior({seats:true})               // 车厢内壁+座椅
+  SCENERY.tvScreen({x:.30,y:.22,w:.40,h:.40})          // CRT 电视，返回屏幕区 {x,y,w,h}
+  SCENERY.spot('left'|'center'|'right'|'duo'|'duo2'|'trio'|'trio2'|'trio3')  // 站位→{x,y,u}
+  SCENERY.figure('角色名', 'center', {feel:'happy', t, opts:{view:'q'}, dy, dx})  // 画角色
+  SCENERY.figureShadow(at)                             // 角色脚下影子
+  SCENERY.flower(x, y, r=16, {petals:5, glow, seed})   // 小白花（母题道具）
+  SCENERY.fallingPetal(p, x0=.5)                       // 飘落花瓣 p=0..1
+  SCENERY.rain({count:40, scale:1, t})                 // 雨丝
+  SCENERY.petals({count:12, t})                        // 飘花瓣
+  SCENERY.push(p, {z0,z1,cx,cy}) / SCENERY.pan(p,{x0,x1,cy,z}) / SCENERY.tilt(p,{y0,y1,cx,z})
+  SCENERY.end()                                        // 对应 camEnd()
+  SCENERY.wipe(p, cols)                                // 水彩擦除转场
+  SCENERY.washRect(x,y,w,h,col,{op,fill,fillOp,ink,sw,tex,bleed,j})
+
+**重要**：同一支片子里，站台/铁轨/站房/月亮/星空必须用上面这些函数画。
+自己画矩形拼站台会导致镜头之间对不上（比例、颜色、灭点各不相同），
+用户看到的就是「像色块拼贴、连不起来」。只有在图元库里确实没有的
+特殊物件（电视里的鱼、某个专属道具）才自己画。
+
 ## 背景锁定（整片同一个世界）
 - 全片共享背景：按 spec 里的 background_lock（set/invariant）画同一套远景、地面、天色；
   每个镜头只换机位、角色调度和前景，不要每镜换一个世界。
 - 背景元素用同一个绘制方式（同一套配色/纹理），时段变化只改光和色温。
+- **连贯性**：镜头之间用同样的 SCENERY 部件 + 同样的参数范围（例如 platform 的 top
+  一律 .70，rails 的 y 一律 .885），只改机位和角色位置。
 
 ## 镜头 / 转场
 camBegin(cx, cy, zoom, rot) ... camEnd()  // 推拉摇移：在镜头里画，坐标仍用 1920×1080
@@ -207,10 +245,16 @@ def _batch_prompt(
         "  window.__SCENE_SHOTS = window.__SCENE_SHOTS || {};\n"
         f"{lines}\n"
         "})();\n"
-        "要求：每个镜头先按背景锁定铺满同一个世界，再画中景/角色/前景；按 event/camera 画成水彩；"
-        "row 的 cast 里有几个人就 castFigure 画几个人（castByName 取卡，左右错开，u≈H*0.028）；"
+        "要求：**先用 SCENERY 部件铺同一个世界**（SCENERY.sky / ridge / platform / rails / "
+        "stationHouse / lamp 按背景锁定选），再画角色和前景；"
+        "row 的 cast 里有几个人就用 SCENERY.figure 画几个人（左右错开，位置用 "
+        "SCENERY.spot('duo')/('duo2')）；"
         "row 的 fx 写了特效（闪白/擦除/发光等）就在该镜里表现出来；"
-        "镜头之间可以在开头/结尾加 brushWipe 转场；不要写字幕；不要贴 emoji 或飘心，除非分镜写了。"
+        "镜头之间用 SCENERY.wipe 或 brushWipe 转场；不要写字幕；不要贴 emoji 或飘心，除非分镜写了。\n"
+        "**连贯性硬要求**：站台/铁轨/站房/月亮/星空一律走 SCENERY，"
+        "参数取同一个小范围（platform.top 固定 .70、rails.y 固定 .885、"
+        "月亮位置固定 .78/.16），这样 12 个镜头才是同一个世界。"
+        "不要自己用 rectPts 拼站台或铁轨——那样每个镜头都不一样，观众会觉得画面在跳。"
     )
     if note:
         user += f"\n这一版要满足的修改：{note[:500]}\n"
@@ -461,6 +505,48 @@ function drawSwap(ctx, text, size, t, line) {
 
 _STUDIO_DEMO = re.compile(r'<script\s+src="src/scenes/demo\.js"\s*>\s*</script>')
 _STUDIO_GEN = '<script src="src/scenes/generated.js"></script>'
+#: 图元库要在场景代码之前加载（场景代码调用 SCENERY.*）
+_STUDIO_SCENERY = '<script src="src/scenery.js"></script>'
+
+
+def install_scenery(project: Path) -> bool:
+    """把固定场景图元库装进项目（幂等）。
+
+    没有这层图元，LLM 每个镜头都要从零手写站台/铁轨/列车，同一条片子里
+    各镜头的比例和配色对不上——这是「镜头之间连不起来」的直接原因。
+    """
+    from skills.work.animation import scenery
+
+    project = Path(project)
+    target = project / "src" / "scenery.js"
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(scenery.SCENERY_JS, encoding="utf-8")
+    except OSError:
+        logger.exception("图元库写入失败")
+        return False
+
+    studio = project / "studio.html"
+    if not studio.exists():
+        return True
+    try:
+        html = studio.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return True
+    if "src/scenery.js" in html:
+        return True
+    # 插在 core.js/clawd.js 之后、场景代码之前
+    for anchor in ('<script src="src/clawd.js"></script>',
+                   '<script src="src/core.js"></script>'):
+        if anchor in html:
+            html = html.replace(anchor, anchor + "\n" + _STUDIO_SCENERY, 1)
+            studio.write_text(html, encoding="utf-8")
+            return True
+    if "</body>" in html:
+        studio.write_text(html.replace("</body>", _STUDIO_SCENERY + "\n</body>"),
+                          encoding="utf-8")
+        return True
+    return True
 
 
 def _swap_studio(project: Path) -> bool:
@@ -494,6 +580,9 @@ def author(
     rows = list(board.get("rows") or [])
     if not rows:
         return {"ok": False, "error": "分镜是空的，没法写场景", "attempts": 0}
+
+    # 图元库必须先就位：场景代码要调用 SCENERY.*，否则渲染会报未定义
+    install_scenery(project)
 
     indexed = [(index, row) for index, row in enumerate(rows)]
     batches = [indexed[i:i + ROWS_PER_CALL] for i in range(0, len(indexed), ROWS_PER_CALL)]

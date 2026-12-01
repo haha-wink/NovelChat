@@ -276,6 +276,50 @@ def _resolve_cast_names(names: list, cast_list: list[dict]) -> list[str]:
     return list(dict.fromkeys(item for item in resolved if item))
 
 
+def _resolve_duration(
+    duration: float, spec: Optional[dict], lyrics: str = "", lrc: str = ""
+) -> float:
+    """片长以「分镜/时间轴的实际结束时间」为准，显式给的值只在更大时才采信。
+
+    为什么：工作流把 12 行分镜铺到 62s，但 create_job 只收到默认值（0 或 24s）。
+    试片按 duration 均匀取样，片长写小了就只覆盖开头几个镜头，用户看到
+    「4 帧几乎一样」——这正是「剧不对本」的直接原因。
+    """
+    explicit = float(duration or 0)
+    end = 0.0
+    if isinstance(spec, dict):
+        sync = spec.get("sync") if isinstance(spec.get("sync"), dict) else {}
+        for key in ("duration", "total_duration"):
+            try:
+                end = max(end, float(sync.get(key) or 0))
+            except (TypeError, ValueError):
+                pass
+        for row in (spec.get("storyboard") or {}).get("rows") or []:
+            if isinstance(row, dict):
+                try:
+                    end = max(end, float(row.get("t1") or 0))
+                except (TypeError, ValueError):
+                    pass
+        for item in (sync.get("timeline") or []):
+            if isinstance(item, dict):
+                try:
+                    end = max(end, float(item.get("t1") or 0))
+                except (TypeError, ValueError):
+                    pass
+    if not end and (lyrics or lrc):
+        # 没有分镜也没有时间轴：按歌词行数估（每行 3s，和默认分镜节奏一致）
+        try:
+            from skills.work.animation import engine as _self
+
+            rows = _self.parse_lrc(lrc) if lrc else []
+            count = len(rows) if rows else len([x for x in str(lyrics).splitlines() if x.strip()])
+            end = max(0.0, count * 3.0)
+        except Exception:  # noqa: BLE001 - 估算失败就沿用原值
+            end = 0.0
+    # 显式值更大时采信它（用户要求「做 90 秒」这类）
+    return round(max(explicit, end), 2) if (explicit or end) else 0.0
+
+
 def _board_from_spec(spec: dict, job: dict, cast_list: list[dict]) -> dict:
     """工作流 spec → storyboard dict（scene_author/story_gen 都吃这一套）。"""
     sync = spec.get("sync") or {}
@@ -496,14 +540,44 @@ def _render_once(job_id: str, project: Path, cmd: list[str], timeout: int) -> tu
     return process.returncode or 0, "\n".join(lines)
 
 
+def _sheet_times(job: dict, duration: float, count: int = 4) -> list[float]:
+    """试片取样时间：按分镜逐镜取，保证 4 张覆盖不同的镜头。
+
+    以前是 duration×0.12/0.37/0.62/0.87 均匀取——分镜有 12 个镜头时，
+    4 个取样点可能全落在同一个长镜头里，用户看到「4 帧一模一样」。
+    现在优先按分镜行的中点取（每个镜头一张），分镜不够时才均匀补。
+    """
+    span = max(1.0, float(duration or 10))
+    rows = []
+    spec = job.get("spec") if isinstance(job.get("spec"), dict) else {}
+    for row in (spec.get("storyboard") or {}).get("rows") or []:
+        if isinstance(row, dict):
+            try:
+                rows.append((float(row.get("t0") or 0), float(row.get("t1") or 0)))
+            except (TypeError, ValueError):
+                continue
+    rows = [(a, b) for a, b in rows if b > a]
+    if not rows:
+        return [round(span * k, 2) for k in (0.12, 0.37, 0.62, 0.87)]
+
+    # 从分镜里均匀挑 count 个镜头，各取中点（避开切点附近的转场）
+    picks: list[float] = []
+    total = len(rows)
+    for index in range(count):
+        slot = int(index * total / count)
+        start, end = rows[min(slot, total - 1)]
+        picks.append(round(start + (end - start) * 0.55, 2))
+    return picks
+
+
 def _render_sheet(job_id: str, project: Path, duration: float) -> Path:
     """渲 4 张接触片当「试片」：用户在任务栏确认后才渲全片。"""
     node = _which("node")
     if not node:
         raise RuntimeError("没有 node，无法生成试片")
     chrome = _find_chrome()
-    span = max(1.0, float(duration or 10))
-    times = [round(span * k, 2) for k in (0.12, 0.37, 0.62, 0.87)]
+    job = job_status(job_id) or {}
+    times = _sheet_times(job, duration)
     out = project / "out" / "check" / "sheet.jpg"
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
@@ -971,6 +1045,10 @@ def create_job(
     fingerprint = _prompt_fingerprint(prompt)
     previous = _repeat_count(conversation_id, fingerprint)
     stuck = previous >= STUCK_REPEAT_LIMIT - 1
+    # 片长必须和分镜/时间轴对得上：工作流给了 12 行分镜铺到 62s，而这里只拿到
+    # 默认 24s 时，试片按 24s 取样只会覆盖前 4 个镜头——用户看到的就是
+    # 「4 帧长得一样、剧不对本」。所以以分镜/时间轴的实际结束时间为准。
+    duration = _resolve_duration(duration, spec, lyrics, lrc)
     job = {
         "id": job_id,
         "prompt": str(prompt or "")[:2000],

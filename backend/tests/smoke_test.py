@@ -3920,10 +3920,13 @@ async def asset_upload_checks() -> None:
               str(payload.get("preview")))
 
         listing = await client.get("/api/animation/assets")
+        # 注意：素材目录是跨次运行累积的（用户真实上传的也在里面），
+        # 所以只断言「刚传的这条在列表里」，不要把整个列表塞进错误信息。
+        listed = listing.json() if listing.status_code == 200 else []
+        found = any(item.get("path") == payload.get("path") for item in listed)
         check("素材：列表里能看到刚传的",
-              listing.status_code == 200 and any(
-                  item["path"] == payload.get("path") for item in listing.json()),
-              str([item["name"] for item in listing.json()])[:100])
+              listing.status_code == 200 and found,
+              f"共 {len(listed)} 条，刚传的 path={payload.get('path')} 是否命中={found}")
 
         # 类型不对要被挡住
         wrong = await client.post(
@@ -4393,6 +4396,78 @@ def animation_checks() -> None:
     caps = animation.capabilities()
     check("动画：能力探测字段齐全",
           {"renderer", "available", "missing"} <= set(caps), str(caps))
+
+    # --- 片长必须跟分镜/时间轴对得上（否则试片只覆盖开头几个镜头）---
+    rows_62 = {"storyboard": {"rows": [{"t0": 0, "t1": 31.0}, {"t0": 31.0, "t1": 62.0}]}}
+    check("动画：片长按分镜结束时间算，不取默认值",
+          animation._resolve_duration(0, rows_62) == 62.0,
+          str(animation._resolve_duration(0, rows_62)))
+    check("动画：片长按 sync.duration 算",
+          animation._resolve_duration(0, {"sync": {"duration": 45.0}}) == 45.0,
+          str(animation._resolve_duration(0, {"sync": {"duration": 45.0}})))
+    check("动画：显式片长比分镜短时以分镜为准",
+          animation._resolve_duration(20, rows_62) == 62.0,
+          str(animation._resolve_duration(20, rows_62)))
+    check("动画：显式片长更长时采信显式值",
+          animation._resolve_duration(90, rows_62) == 90.0,
+          str(animation._resolve_duration(90, rows_62)))
+    check("动画：没有分镜时按歌词行数估片长",
+          animation._resolve_duration(0, None, "一\n二\n三\n四") == 12.0,
+          str(animation._resolve_duration(0, None, "一\n二\n三\n四")))
+
+    # --- 场景图元库：同一条片子各镜头必须用同一套部件（否则画面连不起来）---
+    from skills.work.animation import scenery, scene_author
+
+    for name in ("sky", "moon", "stars", "ridge", "town", "platform", "rails",
+                 "stationHouse", "lamp", "train", "window", "carriageInterior",
+                 "carriageWindow", "tvScreen", "spot", "figure", "figureShadow",
+                 "flower", "fallingPetal", "rain", "petals", "push", "pan",
+                 "tilt", "end", "wipe", "washRect"):
+        if f"S.{name} =" not in scenery.SCENERY_JS:
+            check(f"图元库：缺少 {name}", False, name)
+            break
+    else:
+        check("图元库：站台/铁轨/列车/角色等部件齐全", True, "27 个部件")
+    check("图元库：不再用 Math.random（渲染必须可复现）",
+          "Math.random" not in scenery.SCENERY_JS, "found Math.random")
+    check("图元库：文档里写清了「不要自己拼站台」",
+          "不要自己画站台" in scene_author.API_DOC
+          and "SCENERY.platform" in scene_author.API_DOC, "doc missing")
+
+    import tempfile as _tf2
+    with _tf2.TemporaryDirectory(prefix="scenery-") as folder:
+        proj = _pathlib.Path(folder)
+        (proj / "src").mkdir(parents=True)
+        (proj / "studio.html").write_text(
+            '<html><body><script src="src/core.js"></script>'
+            '<script src="src/scenes/demo.js"></script></body></html>', encoding="utf-8")
+        ok_install = scene_author.install_scenery(proj)
+        check("图元库：装进项目并生成 scenery.js",
+              ok_install and (proj / "src" / "scenery.js").is_file(),
+              str(ok_install))
+        html = (proj / "studio.html").read_text(encoding="utf-8")
+        check("图元库：studio.html 在 core.js 之后加载它",
+              html.index("src/core.js") < html.index("src/scenery.js"),
+              html[:160])
+        # 幂等：再装一次不能重复插入
+        scene_author.install_scenery(proj)
+        again = (proj / "studio.html").read_text(encoding="utf-8")
+        check("图元库：重复安装不会插两遍", again.count("src/scenery.js") == 1,
+              str(again.count("src/scenery.js")))
+
+    # 试片取样：按分镜逐镜取，不能全挤在开头同一个长镜头里
+    sheet_job = {"spec": {"storyboard": {"rows": [
+        {"t0": 0, "t1": 3}, {"t0": 3, "t1": 6}, {"t0": 6, "t1": 9},
+        {"t0": 9, "t1": 12}, {"t0": 12, "t1": 15}, {"t0": 15, "t1": 18},
+        {"t0": 18, "t1": 21}, {"t0": 21, "t1": 24},
+    ]}}}
+    picks = animation._sheet_times(sheet_job, 24.0)
+    check("动画：试片取样覆盖多个不同镜头",
+          len(picks) == 4 and len({int(value // 3) for value in picks}) == 4,
+          str(picks))
+    check("动画：没有分镜时退回均匀取样",
+          animation._sheet_times({}, 10.0) == [1.2, 3.7, 6.2, 8.7],
+          str(animation._sheet_times({}, 10.0)))
     check("动画：三个工具都注册了",
           {"animation_start", "animation_status", "animation_capabilities"}
           <= set(tool_protocol.names()), str(tool_protocol.names()))
