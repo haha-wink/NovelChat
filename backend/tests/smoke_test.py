@@ -3096,6 +3096,79 @@ def workflow_checks() -> None:
     import skills.work.animation.scene_author as author_mod
     from services.workflow import executor, manager, stages
 
+    # ---- LangGraph：环节编排成图，审核点用 interrupt ----
+    from core import database as db
+    from services.workflow import graph as graph_mod
+
+    demo_flow = {"id": "wf_graph_smoke", "stages": [
+        {"key": "outline", "title": "整体编排", "goal": "x"},
+        {"key": "step1", "title": "设计", "goal": "x"},
+        {"key": "assembly", "title": "汇总拼接", "goal": "x"},
+    ]}
+    compiled = graph_mod.build_graph(demo_flow)
+    check("工作流图：能按环节表建图", compiled is not None, "compiled None")
+    nodes = sorted(compiled.get_graph().nodes.keys())
+    check("工作流图：每个环节一个节点 + 收尾节点",
+          nodes == ["__end__", "__start__", "finish", "stage_0", "stage_1", "stage_2"],
+          str(nodes))
+    edges = {(e.source, e.target) for e in compiled.get_graph().edges}
+    check("工作流图：环节按顺序连（不是全连全）",
+          ("stage_0", "stage_1") in edges and ("stage_1", "stage_2") in edges
+          and ("stage_2", "finish") in edges
+          and ("stage_0", "stage_2") not in edges,
+          str(sorted(edges)))
+    check("工作流图：每个节点都能自环（驳回重跑用）",
+          ("stage_1", "stage_1") in edges and ("stage_2", "stage_2") in edges,
+          str(sorted(edges)))
+
+    # 真实跑一遍：start → 通过 → 驳回 → 再审通过
+    calls: list[tuple[str, str]] = []
+
+    def _fake_run(flow, stage_key, note=""):
+        calls.append((stage_key, note))
+        return {"summary": f"{stage_key} 完成 {note}", "data": {"rows": []},
+                "degraded": False}
+
+    real_run = executor.run_stage
+    executor.run_stage = _fake_run
+    try:
+        demo = db.create_work_flow(
+            conversation_id="conv_wf_graph_smoke", kind="mv", title="图回归",
+            task="图回归测试", stages=[
+                {"key": "outline", "title": "整体编排", "goal": "x", "status": "pending"},
+                {"key": "step1", "title": "设计", "goal": "x", "status": "pending"},
+                {"key": "assembly", "title": "汇总拼接", "goal": "x", "status": "pending"},
+            ])
+        demo_id = demo["id"]
+        graph_mod.start(demo)
+        check("工作流图：start 只跑首环节并停在审核点",
+              [c[0] for c in calls] == ["outline"] and graph_mod.pending(demo_id),
+              str(calls))
+        manager.review(demo_id, decision="approve")
+        check("工作流图：通过后进下一环节，且首环节不重跑",
+              [c[0] for c in calls] == ["outline", "step1"], str(calls))
+        states = [s["status"] for s in manager.get(demo_id)["stages"]]
+        check("工作流图：首环节标记为 approved", states[0] == "approved", str(states))
+
+        # 关键：驳回只重跑当前环节，前面确认过的不会被清空
+        manager.review(demo_id, decision="reject", note="配色太暗")
+        check("工作流图：驳回只重跑当前环节",
+              [c[0] for c in calls] == ["outline", "step1", "step1"]
+              and calls[-1][1] == "配色太暗", str(calls))
+        states = [s["status"] for s in manager.get(demo_id)["stages"]]
+        check("工作流图：驳回不会清空已通过的环节（旧实现在这里会全重置）",
+              states[0] == "approved", str(states))
+
+        manager.review(demo_id, decision="approve")
+        check("工作流图：再审通过后进最后环节",
+              [c[0] for c in calls] == ["outline", "step1", "step1", "assembly"],
+              str(calls))
+        check("工作流图：checkpoint 已落盘（重启后还能恢复）",
+              graph_mod.has_checkpoint(demo_id), "no checkpoint")
+        db.delete_work_flow(demo_id)
+    finally:
+        executor.run_stage = real_run
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
@@ -3219,7 +3292,7 @@ def workflow_checks() -> None:
         # 继续通过到汇总（设计→分镜→串联→汇总，全部通过后流程完成）
         for _ in range(8):
             flow = manager.get(flow_id)
-            if flow["status"] == "done":
+            if flow["status"] in ("done", "awaiting_final"):
                 break
             current = flow["stages"][flow["current"]]
             if current["status"] != "awaiting_review":
@@ -3239,16 +3312,21 @@ def workflow_checks() -> None:
         check("工作流：有环节没通过时不能点完成", not refuse.get("ok"), str(refuse)[:80])
         for _ in range(8):
             flow = manager.get(flow_id)
-            if flow["status"] == "awaiting_final":
+            if flow["status"] == "done":
                 break
-            current = flow["stages"][flow["current"]]
-            if current["status"] != "awaiting_review":
+            # 只要还有环节停在 awaiting_review 就继续审（跳回后可能只有中间那个要重审）
+            pending = [s for s in flow["stages"] if s["status"] == "awaiting_review"]
+            if not pending:
                 break
-            manager.review(flow_id, decision="approve")
+            target = pending[0]
+            manager.review(flow_id, decision="approve", stage_key=target["key"])
         done = manager.complete(flow_id)
         flow = manager.get(flow_id)
         check("工作流：点完成后才真正结束",
-              done.get("ok") and flow["status"] == "done", flow["status"])
+              done.get("ok") and flow["status"] == "done",
+              f"{flow['status']} cur={flow['current']} "
+              f"stages={[s['status'] for s in flow['stages']]} "
+              f"done_msg={done.get('error') or done.get('message')}")
         blocked = manager.review(flow_id, decision="reject", jump_to="outline")
         check("工作流：完成后不能再回退", not blocked.get("ok"), str(blocked)[:80])
 

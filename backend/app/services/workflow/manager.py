@@ -143,7 +143,11 @@ def start(
     members: Optional[list[dict]] = None,
     assets: Optional[list[dict]] = None,
 ) -> dict:
-    """新建工作流并当场跑第一个环节（整体编排）。返回 flow dict。"""
+    """新建工作流并跑第一个环节（整体编排）。
+
+    走 LangGraph：跑完首环节后在审核点 ``interrupt`` 停住，状态存 checkpoint。
+    首环节比较慢（要调模型），所以放后台线程跑，面板轮询看进度。
+    """
     stages = stage_defs.default_stages("mv")
     flow = db.create_work_flow(
         conversation_id=conversation_id,
@@ -155,8 +159,16 @@ def start(
         stages=stages,
         assets=list(assets or []),
     )
-    _run_and_save(flow["id"], "outline")
-    return get(flow["id"]) or flow
+    flow_id = str(flow.get("id") or "")
+    # 跑图到第一个审核点（interrupt）为止：和旧行为一致——start 返回时首环节已出结果
+    try:
+        from services.workflow import graph as graph_mod
+
+        graph_mod.start(flow)
+    except Exception:  # noqa: BLE001 - 图跑不起来就退回旧路径，别让用户没法开工
+        logger.exception("工作流图启动失败，退回直接执行首环节：%s", flow_id)
+        _run_and_save(flow_id, "outline")
+    return get(flow_id) or flow
 
 
 def _title(text: str) -> str:
@@ -224,6 +236,173 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
     logger.info("工作流 %s 环节 %s 完成，等审核", flow_id, stage_key)
 
 
+# ---------------------------------------------------------------------------
+# 图（LangGraph）用的状态标记：环节执行与审核决定分开落库
+# ---------------------------------------------------------------------------
+def _run_stage_sync(flow_id: str, stage_key: str, *, note: str = "") -> None:
+    """图节点用：跑环节并落库。
+
+    和 ``_run_and_save`` 的区别：这里不做「后面环节重置」这类流程控制——
+    LangGraph 自己管节点顺序与 checkpoint，驳回只重跑当前节点，下游不被清空。
+    """
+    flow = get(flow_id)
+    if not flow:
+        return
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return
+    stage = stages[index]
+    stage["status"] = "running"
+    stage["note"] = str(note or "")[:800]
+    stage["attempts"] = int(stage.get("attempts") or 0) + 1
+    if note:
+        stage["review"] = {"decision": "rejected", "note": str(note)[:800], "at": _now()}
+    db.update_work_flow(flow_id, stages=stages, current=index, status="running")
+
+    try:
+        outcome = executor.run_stage(flow, stage_key, note=note)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("工作流环节失败：%s/%s", flow_id, stage_key)
+        stage["status"] = "failed"
+        stage["summary"] = f"环节执行失败：{exc}"
+        db.update_work_flow(flow_id, stages=stages, status="failed")
+        return
+
+    stage["status"] = "awaiting_review"
+    stage["summary"] = str(outcome.get("summary") or "")[:2000]
+    stage["data"] = outcome.get("data") or {}
+    try:
+        from services.workflow import artifacts as artifact_mod
+
+        stage["artifacts"] = artifact_mod.render_stage_preview(
+            flow_id, stage_key, str(stage.get("title") or stage_key), stage["data"],
+        )
+    except Exception:  # noqa: BLE001 - 预览失败不影响环节
+        logger.exception("工作流预览生成失败：%s/%s", flow_id, stage_key)
+        stage["artifacts"] = []
+    stage["review"] = {"decision": "", "note": str(note or "")[:800], "at": ""}
+    # 首环节给了环节拆分建议：先应用，让用户审核时看到可调整的环节表
+    if stage_key == "outline":
+        plan = stage_defs.normalize_plan((stage.get("data") or {}).get("stages"))
+        if plan:
+            rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
+            db.update_work_flow(flow_id, stages=rebuilt, current=0,
+                                status="awaiting_review")
+            return
+    db.update_work_flow(flow_id, stages=stages, current=index,
+                        status="awaiting_review")
+
+
+def _mark_approved(flow_id: str, stage_key: str, note: str = "") -> None:
+    """环节通过：标记 approved 并推进游标。"""
+    flow = get(flow_id)
+    if not flow:
+        return
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return
+    stage = stages[index]
+    stage["status"] = "approved"
+    stage["review"] = {"decision": "approved", "note": str(note or "")[:800], "at": _now()}
+    # 游标：还有下一个就指向下一个；已经是最后一个就停在原地。
+    next_index = index + 1 if index + 1 < len(stages) else index
+    db.update_work_flow(flow_id, stages=stages, current=next_index, status="running")
+    logger.info("工作流 %s 环节 %s 通过", flow_id, stage_key)
+
+
+def _advance_to_next_review(flow_id: str, stage_key: str, *, note: str = "") -> bool:
+    """把当前环节之后的第一个未通过环节跑起来，停到它的审核点。
+
+    图的正常流程会自己走到下一个节点；但跳回后用尾部子图重跑时，子图跑完就
+    结束了，后面的环节停在 pending 没人拉起来。这里补上这一段。
+    返回 True 表示确实跑了下一环节。
+    """
+    flow = get(flow_id)
+    if not flow:
+        return False
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return False
+    nxt = None
+    for offset in range(index + 1, len(stages)):
+        if str(stages[offset].get("status")) != "approved":
+            nxt = offset
+            break
+    if nxt is None:
+        if all(str(s.get("status")) == "approved" for s in stages):
+            _mark_awaiting_final(flow_id)
+            return False
+        return False
+    next_key = str(stages[nxt].get("key") or "")
+    try:
+        from services.workflow import graph as graph_mod
+
+        graph_mod._run_from(flow, nxt, note=note)
+    except Exception:  # noqa: BLE001
+        logger.exception("拉起下一环节失败：%s/%s", flow_id, next_key)
+        return False
+    fresh = get(flow_id) or {}
+    stages_now = fresh.get("stages") or []
+    if nxt < len(stages_now) and str(
+            stages_now[nxt].get("status")) in ("running", "pending", "rejected"):
+        stages_now[nxt]["status"] = "awaiting_review"
+        db.update_work_flow(flow_id, stages=stages_now, current=nxt,
+                            status="awaiting_review")
+    return True
+
+
+def _mark_rejected(flow_id: str, stage_key: str, note: str = "") -> None:
+    """环节驳回：只标记当前环节，**不动**后面的环节（这是和旧实现的关键区别）。"""
+    flow = get(flow_id)
+    if not flow:
+        return
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return
+    stage = stages[index]
+    # rejected：图的条件边据此自环回本节点重跑（不要设成 running，
+    # 否则重跑判定会把它当成「已经在跑」而跳过）
+    stage["status"] = "rejected"
+    stage["note"] = str(note or "")[:800]
+    stage["review"] = {"decision": "rejected", "note": str(note or "")[:800], "at": _now()}
+    db.update_work_flow(flow_id, stages=stages, current=index, status="running")
+    logger.info("工作流 %s 环节 %s 驳回重做", flow_id, stage_key)
+
+
+def _mark_jumped(flow_id: str, stage_key: str, note: str = "") -> None:
+    """跳回：目标环节及其后全部重置成 pending，准备重跑。
+
+    这是「跳回」和「驳回」的区别：驳回只重跑当前环节（下游产物保留），
+    跳回是用户明确要求从某处往回改，那之后的产物都不再算数。
+    """
+    flow = get(flow_id)
+    if not flow:
+        return
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return
+    for later in stages[index:]:
+        later["status"] = "pending"
+        later["review"] = {"decision": "", "note": "", "at": ""}
+    stages[index]["status"] = "rejected"
+    stages[index]["note"] = str(note or "")[:800]
+    stages[index]["review"] = {"decision": "rejected", "note": str(note or "")[:800],
+                               "at": _now()}
+    db.update_work_flow(flow_id, stages=stages, current=index, status="running")
+    logger.info("工作流 %s 跳回 %s 重做（其后环节重置）", flow_id, stage_key)
+
+
+def _mark_awaiting_final(flow_id: str) -> None:
+    """所有环节通过：等用户点「完成」。"""
+    db.update_work_flow(flow_id, status="awaiting_final")
+    logger.info("工作流 %s 全部环节通过，待完成", flow_id)
+
+
 def _advance_async(flow_id: str, stage_key: str, *, note: str = "") -> None:
     with _LOCK:
         if flow_id in _RUNNING:
@@ -289,21 +468,155 @@ def review(
     decision = "approve" if str(decision or "").strip() in ("approve", "通过", "yes") else "reject"
     note = str(note or "")[:800]
 
+    # ---- 走 LangGraph：通过/驳回都从 checkpoint 恢复，只重跑当前节点 ----
+    if _graph_ready(flow):
+        return _review_via_graph(
+            flow, stage_key=target_key, decision=decision, note=note,
+            jump_to=jump_to, plan_from_user=plan_from_user,
+        )
+    # 没有 checkpoint（图不可用 / 老流程）：退回手写状态机
+    return _review_legacy(
+        flow, stage_key=target_key, decision=decision, note=note,
+        jump_to=jump_to, plan_from_user=plan_from_user or [],
+    )
+
+
+def _graph_ready(flow: dict) -> bool:
+    """这条工作流能不能用图恢复（有 checkpoint 才行）。"""
+    try:
+        from services.workflow import graph as graph_mod
+
+        return graph_mod.has_checkpoint(str(flow.get("id") or ""))
+    except Exception:  # noqa: BLE001 - 图不可用就退回旧路径
+        logger.exception("检查工作流图失败（退回旧路径）")
+        return False
+
+
+def _review_via_graph(
+    flow: dict,
+    *,
+    stage_key: str,
+    decision: str,
+    note: str,
+    jump_to: str = "",
+    plan_from_user: Optional[list[dict]] = None,
+) -> dict:
+    """用 LangGraph 处理审核：恢复 checkpoint，只重跑当前节点。
+
+    和旧实现的区别（也是「审核作废」的根治点）：驳回时**不再把后面所有环节
+    重置成 pending**，下游节点保留自己的 checkpoint，前面确认过的产物不会丢。
+    """
+    from services.workflow import graph as graph_mod
+
+    flow_id = str(flow.get("id") or "")
+    stages = flow.get("stages") or []
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return {"ok": False, "error": f"没有这个环节：{stage_key}"}
+    stage = stages[index]
+
+    # 首环节通过时，如果用户对环节拆分有反馈：先重建环节表，再重建图
+    if decision == "approve" and not jump_to and index == 0 and plan_from_user:
+        rebuilt = [stage] + stage_defs.build_plan(plan_from_user)[1:-1] \
+            + [stage_defs.build_plan(plan_from_user)[-1]]
+        stage["status"] = "approved"
+        stage["review"] = {"decision": "approved", "note": note, "at": _now()}
+        db.update_work_flow(flow_id, stages=rebuilt, current=1, status="running")
+        graph_mod.drop_graph(flow_id)
+        fresh = get(flow_id) or flow
+        # 重建图后从首环节重跑：首环节在库里已是 approved，节点会直接放行，
+        # 一路走到第二个环节并停在它的审核点（不会重算首环节产物）。
+        graph_mod.start(fresh)
+        after = get(flow_id) or fresh
+        stages_after = after.get("stages") or []
+        if len(stages_after) > 1 and str(
+                stages_after[1].get("status")) in ("pending", "running", "rejected"):
+            # 图没推进到第二环节（比如环节表刚换、断点还没建）：直接跑它
+            try:
+                graph_mod._run_from(after, 1, note=note)
+            except Exception:  # noqa: BLE001 - 推进失败不影响环节表已重建
+                logger.exception("新方案的第二环节没跑起来")
+            after2 = get(flow_id) or after
+            st2 = after2.get("stages") or []
+            if len(st2) > 1 and str(st2[1].get("status")) in (
+                    "pending", "running", "rejected"):
+                st2[1]["status"] = "awaiting_review"
+                db.update_work_flow(flow_id, stages=st2, current=1,
+                                    status="awaiting_review")
+        return {"ok": True, "flow": public(get(flow_id)),
+                "next": str(rebuilt[1].get("key")),
+                "message": (f"环节按你的反馈调整为 {len(rebuilt)} 个："
+                            + " → ".join(str(item.get("title")) for item in rebuilt)
+                            + f"。接着做「{rebuilt[1].get('title')}」。")}
+
+    outcome = graph_mod.resume(
+        flow, decision=decision, note=note, jump_to=jump_to)
+    if outcome.get("ok") and decision == "approve" and not jump_to:
+        # 子图/跳回路径跑完可能把后面的环节留在 pending：统一补一次
+        try:
+            graph_mod._advance_next(flow, note=note)
+        except Exception:  # noqa: BLE001 - 补推进失败不影响审核本身
+            logger.exception("拉起下一环节失败（不影响审核）")
+    if not outcome.get("ok"):
+        # 图恢复失败：退回旧路径，至少让用户能继续
+        logger.warning("图恢复失败，退回旧审核路径：%s", outcome.get("error"))
+        return _review_legacy(
+            flow, stage_key=stage_key, decision=decision, note=note,
+            jump_to=jump_to, plan_from_user=plan_from_user or [])
+
+    fresh = get(flow_id) or flow
+    status = str(fresh.get("status") or "")
+    if status == "failed":
+        return {"ok": True, "flow": public(fresh),
+                "message": f"「{stage.get('title')}」执行失败，可以驳回重做。"}
+
     if decision == "approve" and not jump_to:
-        stage = stages[index]
+        # 全部通过 → awaiting_final
+        if status == "awaiting_final":
+            return {"ok": True, "flow": public(fresh), "awaiting_final": True,
+                    "message": ("全部环节都通过了，成片任务在任务栏里。确认成片后点「完成」收尾；"
+                                "现在还可以点任意环节的「重做」回退。")}
+        next_key = str(stages[index + 1].get("key")) if index + 1 < len(stages) else ""
+        if next_key:
+            return {"ok": True, "flow": public(fresh), "next": next_key,
+                    "message": (f"「{stage.get('title')}」已通过，接着做"
+                                f"「{stage_defs.stage_title(next_key)}」。")}
+        return {"ok": True, "flow": public(fresh),
+                "message": f"「{stage.get('title')}」已通过。"}
+    return {"ok": True, "flow": public(fresh),
+            "message": (f"已按意见重做「{stage.get('title')}」。" if decision == "reject"
+                        else f"已跳回「{stage.get('title')}」重做。")}
+
+
+def _review_legacy(
+    flow: dict,
+    *,
+    stage_key: str,
+    decision: str,
+    note: str,
+    jump_to: str = "",
+    plan_from_user: Optional[list[dict]] = None,
+) -> dict:
+    """旧的手写状态机路径（图不可用时的兜底）。"""
+    flow_id = str(flow.get("id") or "")
+    stages = list(flow.get("stages") or [])
+    index = _stage_index(flow, stage_key)
+    if index < 0:
+        return {"ok": False, "error": f"没有这个环节：{stage_key}"}
+    stage = stages[index]
+
+    if decision == "approve" and not jump_to:
         if str(stage.get("status")) != "awaiting_review":
             return {"ok": False, "error": "这个环节还没到审核阶段"}
         stage["status"] = "approved"
         stage["review"] = {"decision": "approved", "note": note, "at": _now()}
-        # 最后环节通过：进入「待完成」，用户点「完成」才真正收尾（之前仍可回退任意环节）
         if index >= len(stages) - 1:
             db.update_work_flow(flow_id, stages=stages, current=index,
                                 status="awaiting_final")
             return {"ok": True, "flow": public(get(flow_id)), "awaiting_final": True,
                     "message": ("全部环节都通过了，成片任务在任务栏里。确认成片后点「完成」收尾；"
                                 "现在还可以点任意环节的「重做」回退。")}
-        # 首环节通过时，如果用户对环节数量/拆分有反馈，先按反馈重建环节表
-        plan = plan_from_user
+        plan = plan_from_user or []
         if index == 0 and plan:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=1, status="running")
@@ -318,7 +631,6 @@ def review(
         return {"ok": True, "flow": public(get(flow_id)), "next": next_key,
                 "message": f"「{stage.get('title')}」已通过，接着做「{stage_defs.stage_title(next_key)}」。"}
 
-    # 驳回 / 跳回：目标环节重跑，后面的环节全部重置
     for later in stages[index:]:
         later["status"] = "pending"
         later["review"] = {"decision": "", "note": "", "at": ""}
