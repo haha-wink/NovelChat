@@ -399,7 +399,85 @@ def _remember(
 # ---------------------------------------------------------------------------
 # 角色 Agent 的 ReAct（收到任务 -> 思考 -> 调工具/回答 -> 汇报）
 # ---------------------------------------------------------------------------
-def _role_agent(api_key: str, member: dict) -> Optional[Any]:
+def build_role_tools(
+    *,
+    notes: str,
+    conversation_id: str,
+    assets: list[dict],
+    allow_tool: bool,
+) -> list:
+    """给子 Agent 一套**真能调**的工具。
+
+    以前角色 Agent 构造时根本没传 ``tools=``，它的工具列表是空的——所以它
+    如实回一句「本会话工具列表中仍无 image_generate」，这不是模型幻觉，是事实。
+    生产动作全靠 ``_role_react`` 里 if/else 硬编码，模型只能靠提示词猜自己
+    能干什么，猜不到就报「没有权限」。
+
+    这里把生产工具绑上当前上下文（对话/素材/记忆），交给 Agent 自己决定调哪个。
+    ``allow_tool=False`` 时只给只读的查询工具：工作流已接管或本轮已起过任务时，
+    不能再起第二份，否则任务栏会出现重复成片。
+    """
+    from agno.tools import Function
+
+    def image_generate(prompt: str, style: str = "watercolor") -> str:
+        """按描述画一张静态图（插画/海报/封面/头像/立绘），返回图片路径。
+
+        Args:
+            prompt: 要画什么（主体、场景、配色、构图、风格）
+            style: 风格，默认 watercolor（水彩）
+        """
+        try:
+            from skills.work.image_gen import engine as image_engine
+
+            result = image_engine._tool_image_generate(
+                {"prompt": prompt, "style": style})
+        except Exception as exc:  # noqa: BLE001 - 失败要如实告诉模型
+            return f"出图失败：{exc}"
+        if not result.get("ok"):
+            return f"出图失败：{result.get('error') or '未知原因'}"
+        return f"已出图：{result.get('path')}"
+
+    def animation_status(job_id: str) -> str:
+        """查某个渲染任务的进度/需求/风格。
+
+        Args:
+            job_id: 任务号（anim_ 开头）
+        """
+        return _job_status_report(job_id)
+
+    tools: list = [Function.from_callable(image_generate),
+                   Function.from_callable(animation_status)]
+    if not allow_tool:
+        return tools
+
+    def animation_start(prompt: str) -> str:
+        """起一个氛围动画/MV 渲染任务，返回任务号。
+
+        Args:
+            prompt: 要做什么（场景、天气、物件、配色、风格）
+        """
+        tool = _animation_tool(prompt, notes, assets, conversation_id)
+        if tool.get("ok"):
+            return f"已开渲动画任务：{'、'.join(tool.get('jobs') or [])}"
+        return f"起渲染任务失败：{tool.get('error') or '未知原因'}"
+
+    def story_mv_start(prompt: str) -> str:
+        """起一个**剧情向** MV（人物剪影、火车进出站、车窗、字幕划改）。
+
+        Args:
+            prompt: 剧情需求（事件顺序、画面元素）
+        """
+        tool = _story_tool(prompt, notes, assets, conversation_id)
+        if tool.get("ok"):
+            return f"已开渲剧情 MV：{'、'.join(tool.get('jobs') or [])}"
+        return f"起剧情 MV 失败：{tool.get('error') or '未知原因'}"
+
+    tools.extend([Function.from_callable(animation_start),
+                  Function.from_callable(story_mv_start)])
+    return tools
+
+
+def _role_agent(api_key: str, member: dict, *, tools: Optional[list] = None) -> Optional[Any]:
     from agent import manager
 
     character = db.get_character(str(member.get("character_id") or ""))
@@ -413,6 +491,7 @@ def _role_agent(api_key: str, member: dict) -> Optional[Any]:
             book_title=book.get("title") or "",
             user_name="朋友",
             work_mode=True,
+            tools=tools,
         )
     except Exception:  # noqa: BLE001
         logger.exception("管理员：构建角色 Agent 失败：%s", member.get("name"))
@@ -420,8 +499,8 @@ def _role_agent(api_key: str, member: dict) -> Optional[Any]:
 
 
 def _role_reply(api_key: str, member: dict, task: str, notes: str,
-                conversation_id: str) -> str:
-    agent = _role_agent(api_key, member)
+                conversation_id: str, *, tools: Optional[list] = None) -> str:
+    agent = _role_agent(api_key, member, tools=tools)
     if agent is None:
         return f"（{member.get('name')} 不在线，没能接这个任务）"
     prompt = (
@@ -698,6 +777,12 @@ async def _role_react(
     ``notes`` 是主 Agent 的计划；这里再按**这个子任务**检索几条相关工作记忆，
     两者拼起来给它——子 Agent 没有初始记忆，只有这次任务需要的那一点上下文。
     """
+    # 真的把工具交给它：以前 Agent 构造时没传 tools，它的工具列表是空的，
+    # 只能说「我没有 image_generate 权限」——那是事实。
+    role_tools = build_role_tools(
+        notes=notes, conversation_id=conversation_id,
+        assets=assets, allow_tool=allow_tool,
+    )
     recalled = await asyncio.to_thread(_recall_for, conversation_id, task)
     context = (notes or "").strip()
     if recalled:
@@ -823,7 +908,8 @@ async def _role_react(
 
     try:
         reply = await asyncio.to_thread(
-            _role_reply, api_key, member, task, context, conversation_id
+            _role_reply, api_key, member, task, context, conversation_id,
+            tools=role_tools,
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("管理员：角色汇报失败：%s", member.get("name"))
@@ -840,6 +926,82 @@ async def _role_react(
 # ---------------------------------------------------------------------------
 # 管理员主循环
 # ---------------------------------------------------------------------------
+#: 意图分类：主 Agent 第一步要回答的「用户这次要交付什么」。
+#:
+#: 这个判断决定后面所有事——开不开工作流面板、派给谁、用哪个技能。
+#: 放在代码里而不是全交给模型：模型偶尔会把「画一张图」当成「聊方案」，
+#: 判错一次用户就白等一轮。
+INTENT_PRODUCE_IMAGE = "produce_image"    # 要一张静态图
+INTENT_PRODUCE_VIDEO = "produce_video"    # 要成片/动画
+INTENT_WRITE_TEXT = "write_text"          # 只要文字
+INTENT_QUERY = "query"                    # 问进度/状态
+INTENT_CHAT = "chat"                      # 闲聊
+
+
+def classify_intent(text: str) -> str:
+    """认意图：先认「要交付什么」，再谈派给谁、用什么工具。
+
+    这是主 Agent 的第一职责。判错的代价很实在：
+    * 把「画一张图」当成聊天 -> 角色只能说「我没权限」，什么也不产出；
+    * 把「写文案」当成要出片 -> 开一堆审核面板，用户只想看一段字。
+    """
+    body = str(text or "").strip()
+    if not body:
+        return INTENT_CHAT
+    # 问进度：不产出新东西
+    if any(word in body for word in ("进度", "好了吗", "到哪了", "还要多久", "任务号")):
+        return INTENT_QUERY
+    try:
+        from services.workflow import manager as workflow_manager
+
+        visual = workflow_manager.needs_visual(body)
+        produce = workflow_manager.looks_like_mv(body)
+        image = workflow_manager._is_image_request(body)
+    except Exception:  # noqa: BLE001 - 判定失败退回保守策略
+        logger.exception("管理员：意图判定失败（按闲聊处理）")
+        return INTENT_CHAT
+    if produce and visual:
+        return INTENT_PRODUCE_IMAGE if image else INTENT_PRODUCE_VIDEO
+    if any(word in body for word in ("写", "起草", "润色", "改一下", "总结", "整理")):
+        return INTENT_WRITE_TEXT
+    return INTENT_CHAT
+
+
+def _open_workflow(*, conversation_id: str, shelf_id: str, user_id: str,
+                   text: str, assets: list[dict]) -> Optional[dict]:
+    """把工作流面板拉起来（要产出物时由主 Agent 触发）。
+
+    这是主 Agent 的第三步：认完意图，知道「要一张图/一支成片」，就开面板。
+    面板会拆环节、逐环节产出、最后把结果给用户预览和修改；主 Agent 随后
+    只负责把子 Agent 的产出整合成一段话。
+
+    返回 ``None`` 表示没开（已有流程在跑、或面板不可用），调用方继续走普通
+    派活流程——不能让开面板失败把整轮堵死。
+    """
+    try:
+        from services.workflow import manager as workflow_manager
+
+        if not workflow_manager.can_start_new(conversation_id):
+            return None
+        started = workflow_manager.start(
+            conversation_id=conversation_id, shelf_id=shelf_id,
+            user_id=user_id, text=text, assets=assets,
+        )
+        view = workflow_manager.public(started) or {}
+        stages = view.get("stages") or []
+        titles = " → ".join(str(item.get("title") or "") for item in stages)
+        kind = "图片" if str(view.get("kind")) == "image" else "成片"
+        reply = (
+            f"已开一个{kind}任务，拆成 {len(stages)} 个环节：{titles}。\n"
+            "中间环节会自动往下跑，跑到最后一步把结果放上面板，"
+            "你在面板里预览、写修改意见或点「通过」。"
+        )
+        return {"reply": reply, "flow": view}
+    except Exception:  # noqa: BLE001 - 开面板失败不能挡住这一轮
+        logger.exception("管理员：开工作流面板失败（退回普通派活）")
+        return None
+
+
 def _skill_catalog() -> str:
     """这台机器现在能用的技能，按模块分组（给规划提示用）。
 
@@ -898,6 +1060,8 @@ async def run(
     emit: Callable[[dict], None],
     user_id: str = "",
     assets: Optional[list[dict]] = None,
+    #: 产出需求要不要先开工作流面板。生产默认开；测试派活逻辑时可关掉。
+    open_panel: bool = True,
 ) -> dict:
     """跑一轮管理员 ReAct。
 
@@ -913,6 +1077,21 @@ async def run(
     if len(cleaned) <= 3 and cleaned not in ("做",):
         # 太短的话大概率是「嗯」「好」：别为一句附和跑三轮模型
         return {"claimed": False, "summary": ""}
+
+    # ---- 第一步：认意图。先弄清「用户要交付什么」，再谈派给谁、用什么工具 ----
+    intent = classify_intent(cleaned)
+    emit({"type": "admin_intent", "intent": intent, "text": cleaned[:120]})
+
+    # ---- 第二步：要看得见的产出物，就先开工作流面板 ----
+    # 面板负责「拆环节 + 逐环节产出 + 最后给你预览和修改」；
+    # 主 Agent 不亲自生产，只在这里把面板拉起来，然后配合它调度。
+    if open_panel and intent in (INTENT_PRODUCE_IMAGE, INTENT_PRODUCE_VIDEO):
+        opened = await asyncio.to_thread(
+            _open_workflow, conversation_id=conversation_id, shelf_id=shelf_id,
+            user_id=user_id, text=cleaned, assets=assets or [],
+        )
+        if opened:
+            return {"claimed": True, "summary": str(opened.get("reply") or "")}
 
     notes = await asyncio.to_thread(_shared_notes, conversation_id, cleaned)
     long_term = await asyncio.to_thread(_long_term, shelf_id)

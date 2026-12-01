@@ -937,6 +937,34 @@ def parse_review_command(text: str) -> Optional[dict]:
     return None
 
 
+def can_start_new(conversation_id: str) -> bool:
+    """这个对话能不能**再开一条**工作流。
+
+    以前判的是 ``active(conversation_id) is None``：只要上一条还挂在
+    「等确认成片」就永远返回 False，用户再要一个新东西（「帮我画一张橙色的
+    clawd」）会被当成对旧任务的修改意见，新流程起不来、面板也不动。
+    现在分三种情况：
+    * 没有流程 -> 能开；
+    * 有流程但停在最后一步等确认（用户没说改，直接提新需求）-> 能开新的；
+    * 有流程且正在跑中间环节 -> 不能开，避免两个任务互相覆盖产物。
+    """
+    flow = active(conversation_id)
+    if not flow:
+        return True
+    status = str(flow.get("status") or "")
+    # 等成片确认 / 全部通过：旧任务已经出完东西，允许并存新任务
+    if status in ("awaiting_final", "done", "failed", "cancelled"):
+        return True
+    if status == "awaiting_review":
+        stages = flow.get("stages") or []
+        index = int(flow.get("current") or 0)
+        current = stages[index] if 0 <= index < len(stages) else {}
+        # 停在最后一个环节 = 产物已经出完，只是等用户点确认
+        return str(current.get("key") or "") in ("assembly", "") or (
+            index >= len(stages) - 1)
+    return False
+
+
 def handle_chat_command(conversation_id: str, text: str, *, shelf_id: str = "",
                         user_id: str = "") -> Optional[dict]:
     """工作模式里收到一句话：是审核指令就执行并返回回复；否则返回 None。"""

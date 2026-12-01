@@ -108,6 +108,7 @@ def build_agent(
     book_title: str,
     user_name: str = "朋友",
     work_mode: bool = False,
+    tools: Optional[list] = None,
 ) -> Agent:
     settings = get_settings()
     settings.ensure_dirs()
@@ -132,6 +133,9 @@ def build_agent(
         role=(character.get("role") or "").strip() or None,
         model=model,
         instructions=[prompt],
+        # 工作模式：把生产工具真的交给它（以前没传，工具列表是空的，
+        # 角色只能说「我没有 image_generate 权限」——那是事实，不是幻觉）
+        tools=list(tools or []),
         db=db,
         add_history_to_context=True,
         num_history_runs=settings.history_runs,
@@ -151,6 +155,7 @@ def get_agent(
     book_title: str,
     user_name: str = "朋友",
     work_mode: bool = False,
+    tools: Optional[list] = None,
 ) -> Agent:
     """取（或构建）该角色的 Agent；角色档案被编辑后缓存键会变，自动重建。
 
@@ -158,6 +163,19 @@ def get_agent(
     """
     if not api_key or not api_key.strip():
         raise ValueError("缺少 DeepSeek API Key")
+
+    # 工作模式的工具是**闭包**（绑了当前对话、素材、工作记忆），每次都不一样，
+    # 缓存起来会把上一次对话的工具复用给这一次——任务会起在错的对话里。
+    # 所以工作模式不进缓存，聊天模式照旧缓存。
+    if work_mode:
+        return build_agent(
+            api_key=api_key.strip(),
+            character=character,
+            book_title=book_title,
+            user_name=user_name,
+            work_mode=True,
+            tools=tools,
+        )
 
     key = cache_key(api_key, character, user_name, work_mode=work_mode)
 
@@ -173,6 +191,7 @@ def get_agent(
         book_title=book_title,
         user_name=user_name,
         work_mode=work_mode,
+        tools=tools,
     )
 
     settings = get_settings()

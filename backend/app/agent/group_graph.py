@@ -270,7 +270,7 @@ async def prepare_node(state: GroupState) -> dict:
                 workflow_flow = command.get("flow")
             elif (workflow_manager.looks_like_mv(text)
                   and workflow_manager.needs_visual(text)
-                  and workflow_manager.active(conversation_id) is None):
+                  and workflow_manager.can_start_new(conversation_id)):
                 started = await asyncio.to_thread(
                     functools.partial(
                         workflow_manager.start,

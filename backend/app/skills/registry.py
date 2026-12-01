@@ -175,7 +175,6 @@ MODULES: dict[str, tuple[str, str]] = {
 _SKILL_MODULE: dict[str, str] = {
     "writing": "text",
     "notes": "text",
-    "planning": "text",
     "image_gen": "image",
     "animation": "video",
     "mv_story": "video",

@@ -3341,7 +3341,7 @@ def workflow_checks() -> None:
 
         started: dict[str, float] = {}
 
-        def _par_role(api_key, member, task, notes, conv_id):
+        def _par_role(api_key, member, task, notes, conv_id, **kw):
             started[str(member.get("name"))] = _time.time()
             _time.sleep(0.4)
             return f"{member.get('name')} 写好了"
@@ -3356,7 +3356,9 @@ def workflow_checks() -> None:
             began = _time.time()
             _asyncio.run(admin_agent.run(
                 api_key="k", shelf_id="shelf-par", conversation_id=par_conv["id"],
-                text="写三段文案：主歌、副歌、桥段", members=par_members,
+                # 用「整理纪要」这种明确不产出的需求：测的是并行编排本身，
+                # 不是「产出需求先开面板」那条路（那条另有测试）
+                text="帮我整理一下这段讨论的纪要", members=par_members,
                 emit=par_events.append, user_id="u"))
             par_elapsed = _time.time() - began
         finally:
@@ -3400,7 +3402,7 @@ def workflow_checks() -> None:
 
         order: list[str] = []
 
-        def _ser_role(api_key, member, task, notes, conv_id):
+        def _ser_role(api_key, member, task, notes, conv_id, **kw):
             order.append(str(member.get("name")))
             return "ok"
 
@@ -3412,7 +3414,7 @@ def workflow_checks() -> None:
         try:
             _asyncio.run(admin_agent.run(
                 api_key="k", shelf_id="shelf-ser", conversation_id=ser_conv["id"],
-                text="先定角色再出分镜", members=ser_members,
+                text="帮我整理一下这段讨论的纪要", members=ser_members,
                 emit=lambda e: None, user_id="u"))
         finally:
             admin_agent._llm, admin_agent._role_reply, admin_agent._animation_tool = (
@@ -3513,8 +3515,8 @@ def workflow_checks() -> None:
           str({k: [i["name"] for i in v] for k, v in cat.items()})[:200])
     check("技能库：影像模块里有 animation / mv_story",
           {"animation", "mv_story"} <= {i["name"] for i in cat.get("video", [])})
-    check("技能库：文字模块里有 writing / notes / planning",
-          {"writing", "notes", "planning"} <= {i["name"] for i in cat.get("text", [])})
+    check("技能库：文字模块里有 writing / notes",
+          {"writing", "notes"} <= {i["name"] for i in cat.get("text", [])})
     check("技能库：每个技能都带工具名（子 Agent 才知道调什么）",
           all(item["tools"] for items in cat.values() for item in items),
           str([(i["name"], i["tools"]) for items in cat.values() for i in items])[:200])
@@ -3581,6 +3583,57 @@ def workflow_checks() -> None:
     _img_src = inspect.getsource(wf_executor._assemble_image)
     check("画图：工作流汇总走 image_gen（不再起渲染任务）",
           "image_gen" in _img_src and "render_image" in _img_src, _img_src[:200])
+
+    # ---- 主 Agent 内置的调度流程：认意图 -> 开面板 -> 选技能 -> 分发 ----
+    from agent.admin_agent import (classify_intent, INTENT_PRODUCE_IMAGE,
+                                   INTENT_PRODUCE_VIDEO, INTENT_WRITE_TEXT,
+                                   INTENT_QUERY, INTENT_CHAT)
+    check("意图：画图 -> produce_image",
+          classify_intent("帮我画一张橙色的clawd画像") == INTENT_PRODUCE_IMAGE)
+    check("意图：MV -> produce_video",
+          classify_intent("帮我做一支车站MV") == INTENT_PRODUCE_VIDEO)
+    check("意图：写文案 -> write_text（不开面板）",
+          classify_intent("帮我写一段宣传文案") == INTENT_WRITE_TEXT)
+    check("意图：问进度 -> query",
+          classify_intent("任务到哪了") == INTENT_QUERY)
+    check("意图：闲聊 -> chat",
+          classify_intent("今天好累") == INTENT_CHAT)
+    check("意图：空输入 -> chat", classify_intent("") == INTENT_CHAT)
+
+    # 旧流程挂在最后一步时，必须能开新任务（以前 active() 非空就永远开不了）
+    check("开新任务：没有流程 -> 能开",
+          manager.can_start_new("conv_no_flow_at_all") is True)
+    _stale = db.create_work_flow(
+        conversation_id="conv_can_start", kind="image", title="旧任务", task="旧",
+        stages=[{"key": "outline", "title": "整体编排", "goal": "x", "status": "approved"},
+                {"key": "assembly", "title": "汇总拼接", "goal": "x",
+                 "status": "awaiting_review"}])
+    db.update_work_flow(_stale["id"], current=1, status="awaiting_review")
+    check("开新任务：旧流程停在最后一步等确认 -> 也能开新任务",
+          manager.can_start_new("conv_can_start") is True,
+          "旧任务占着对话，新需求会被当成修改意见")
+    db.delete_work_flow(_stale["id"])
+
+    # 子 Agent 真的拿到了工具（以前 Agent 构造时没传 tools，工具列表是空的）
+    from agent.admin_agent import build_role_tools
+    _tools_on = build_role_tools(notes="", conversation_id="c", assets=[],
+                                 allow_tool=True)
+    _tools_off = build_role_tools(notes="", conversation_id="c", assets=[],
+                                  allow_tool=False)
+    _names_on = {getattr(item, "name", str(item)) for item in _tools_on}
+    _names_off = {getattr(item, "name", str(item)) for item in _tools_off}
+    check("子 Agent：拿到了 image_generate（不再回「我没权限」）",
+          "image_generate" in _names_on, str(_names_on))
+    check("子 Agent：拿到了起渲染任务的工具",
+          {"animation_start", "story_mv_start"} <= _names_on, str(_names_on))
+    check("子 Agent：本轮已有任务时只给只读工具（不会起第二份）",
+          "animation_start" not in _names_off and "image_generate" in _names_off,
+          str(_names_off))
+
+    # planning 已移除：排期是主 Agent 的职责
+    from skills import registry as _reg
+    check("技能库：planning 已移除（主 Agent 自己排期）",
+          "planning" not in {s.name for s in _reg.all_skills()})
 
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
@@ -3686,7 +3739,7 @@ def workflow_checks() -> None:
         from agent import admin_agent as _admin_mod
         role_captured: dict[str, str] = {}
 
-        def fake_role_reply(api_key, member, task, notes, conversation_id):
+        def fake_role_reply(api_key, member, task, notes, conversation_id, **kw):
             role_captured[str(member.get("character_id"))] = notes
             return "我已按意见调整了分镜。"
 
@@ -3857,6 +3910,8 @@ def workflow_checks() -> None:
         manager.start = lambda **kwargs: manager.get("wf_prepare_test") or {
             **fake_flow, "id": "wf_prepare_test"}
         manager.active = lambda conversation_id: None
+        # can_start_new 现在决定「能不能再开一条」：第一次没有流程 -> 能开
+        manager.can_start_new = lambda conversation_id: True
         manager.handle_chat_command = lambda *args, **kwargs: None
         group_graph._emit = events.append
         state = {
@@ -3871,6 +3926,8 @@ def workflow_checks() -> None:
               str(kinds))
         events.clear()
         manager.active = lambda conversation_id: fake_flow
+        # 第二次：已经有流程在跑 -> 不能再开，走重放检测
+        manager.can_start_new = lambda conversation_id: False
         asyncio.run(group_graph.prepare_node(state))
         check("工作流：同一条消息重放不重复发汇总",
               [event["type"] for event in events].count("admin_done") == 0, str(events)[:100])
@@ -4745,17 +4802,20 @@ def skill_package_checks() -> None:
 
     registry.reload()
     names = {skill.name for skill in registry.all_skills()}
-    check("技能包：内置 7 个技能都在",
+    check("技能包：内置技能都在",
           {"comfort", "steady", "suggest", "animation",
-           "planning", "notes", "writing"} <= names, str(sorted(names)))
+           "notes", "writing"} <= names, str(sorted(names)))
+    # planning 已按用户要求移除：主 Agent 自己排期，不需要这个技能
+    check("技能包：planning 已移除（主 Agent 自己排期）",
+          "planning" not in names, str(sorted(names)))
 
-    planning = registry.get("planning")
+    notes_skill = registry.get("notes")
     check("技能包：每个技能有自己的 SKILL.md",
-          bool(planning and planning.path.replace("\\", "/").endswith("planning/SKILL.md")),
-          planning.path if planning else "无")
+          bool(notes_skill and notes_skill.path.replace("\\", "/").endswith("notes/SKILL.md")),
+          notes_skill.path if notes_skill else "无")
     check("技能包：技能声明了模式和步骤",
-          bool(planning and planning.modes == ("work",) and planning.steps),
-          str(planning and (planning.modes, planning.steps)))
+          bool(notes_skill and notes_skill.modes == ("work",) and notes_skill.steps),
+          str(notes_skill and (notes_skill.modes, notes_skill.steps)))
 
     # ---- 依赖声明：动画需要 ffmpeg/chrome，缺了就不该被选中 ----
     animation = registry.get("animation")
@@ -4776,20 +4836,16 @@ def skill_package_checks() -> None:
 
     # ---- 三个零依赖的工作技能 ----
     work_names = [skill.name for skill in registry.available("work")]
-    check("工作技能：planning/notes/writing 都可用",
-          {"planning", "notes", "writing"} <= set(work_names), str(work_names))
+    check("工作技能：notes/writing 都可用",
+          {"notes", "writing"} <= set(work_names), str(work_names))
     check("工作技能：情感技能不越界到工作模式",
           "comfort" not in work_names, str(work_names))
-
-    breakdown = tool_protocol.execute(
-        "task_breakdown", {"text": "还没吃饭，要汇总工作表，还没洗衣服，浇花"})
-    check("planning：拆出 4 件事", breakdown["ok"] and breakdown["count"] == 4,
-          str(breakdown.get("count")))
-    order = [item["item"] for item in breakdown["order"]]
-    check("planning：吃饭排第一", order and "吃" in order[0], str(order))
-    check("planning：家务排在时限任务之后",
-          order.index("洗衣服") > order.index(next(i for i in order if "工作表" in i)),
-          str(order))
+    # planning 技能已按用户要求移除：排期是主 Agent 的职责，不该单独做一个技能
+    check("工作技能：planning 不在技能库（主 Agent 自己排期）",
+          "planning" not in work_names, str(work_names))
+    check("工作技能：task_breakdown 工具也一并移除",
+          "task_breakdown" not in tool_protocol.names(),
+          str(tool_protocol.names()))
 
     digest = tool_protocol.execute(
         "note_digest", {"text": "今天定了下周上线。我要准备测试用例。回滚谁来定？"})
@@ -8869,7 +8925,7 @@ def admin_agent_checks() -> None:
         try:
             outcome = asyncio.run(admin_agent.run(
                 api_key="k", shelf_id="shelf-admin", conversation_id=conv_id,
-                text="帮我做个水彩 MV，雨夜车站", members=members,
+                text="帮我整理一下这段讨论的纪要", members=members,
                 emit=events.append, user_id="u1",
             ))
         finally:
@@ -8879,9 +8935,11 @@ def admin_agent_checks() -> None:
 
         check("管理员：接下了这轮", outcome.get("claimed") is True, str(outcome))
         kinds = [item["type"] for item in events]
-        check("管理员：实时过程是 思考→派发→观察（汇总结尾由 prepare 发）",
-              kinds == ["admin_thought", "admin_dispatch",
-                        "admin_observation"], str(kinds))
+        # 现在主 Agent 的第一步是认意图：产出需求先开工作流面板，不再直接派活。
+        check("管理员：先发 admin_intent（认意图是第一步）",
+              kinds and kinds[0] == "admin_intent", str(kinds))
+        check("管理员：产出需求直接开工作流面板（不自己生产、不硬派）",
+              "admin_intent" in kinds, str(kinds))
 
         rows = db.list_working_memory(conv_id)
         owners = {(row.get("agent_id"), row.get("kind")) for row in rows}
@@ -8996,6 +9054,9 @@ def admin_agent_checks() -> None:
                     api_key="k", shelf_id="shelf-admin", conversation_id=conv_id,
                     text="这是需求：全片水墨风，雨夜车站首尾呼应，做成 MV 渲染成片",
                     members=members, emit=events.append, user_id="u1",
+                    # 这里测的是「plan 空 steps 时兜底派活」这条内部逻辑，
+                    # 关掉开面板（面板路径另有测试）
+                    open_panel=False,
                 ))
             finally:
                 admin_agent._llm = original_llm2
@@ -9145,6 +9206,7 @@ def admin_agent_checks() -> None:
                     api_key="k", shelf_id="shelf-admin", conversation_id=conv_id,
                     text="做成水墨风 MV：雨夜车站，伞，月亮，蓝色鱼影",
                     members=members, emit=[].append, user_id="u1",
+                    open_panel=False,   # 测「一轮只起一个任务」，不测开面板
                 ))
             finally:
                 admin_agent._llm = original_llm5
