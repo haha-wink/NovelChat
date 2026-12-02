@@ -258,8 +258,13 @@
             <strong>任务</strong>
             <span class="task-sub">{{ currentConversationTitle }}</span>
           </div>
-          <span class="task-stats">
-            {{ taskPanel.jobs.length }} 个 · 全局 {{ taskPanel.stats.total_mb }} MB
+          <!-- 分开报：任务自己占多少 / 共用依赖占多少。
+               共用依赖只存一份，删任务不会减少它，混在一起会让人以为「删了不生效」。 -->
+          <span class="task-stats" :title="`任务 ${taskPanel.stats.total_mb} MB，共用渲染依赖 ${taskPanel.stats.shared_mb || 0} MB（只存一份，删任务不影响）`">
+            {{ taskPanel.jobs.length }} 个 · {{ taskPanel.stats.total_mb }} MB
+            <template v-if="taskPanel.stats.shared_mb">
+              （共用 {{ taskPanel.stats.shared_mb }} MB）
+            </template>
           </span>
         </div>
 

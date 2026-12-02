@@ -421,14 +421,72 @@ def _job_env(project: Path) -> dict:
     return env
 
 
-def _ensure_node_modules(job_id: str, project: Path) -> None:
-    """第一次渲染前装依赖（p5 / p5.brush / puppeteer-core）。
+#: 共用依赖目录缓存（stats() 会被任务栏高频调用，别每次都去 import + 探测）
+_SHARED_CACHE: dict[str, object] = {}
 
-    上游脚手架脚本会顺手 npm install，我们这边是异步任务，所以自己补这一步。
+
+def _shared_node_modules() -> Optional[Path]:
+    """全项目共用的一份渲染依赖（p5 / p5.brush / puppeteer-core）。
+
+    为什么要共用：每个任务都跑一遍 npm install 会拷 63MB / 4087 个文件，
+    10 个任务就是 630MB，而内容**完全一样**。用户看到的就是「删了任务，
+    全局占用一点不减，下一个任务又涨回来」。
+    """
+    cached = _SHARED_CACHE.get("path")
+    if cached is not None:
+        path = Path(str(cached))
+        return path if path.is_dir() else None
+    from services.workflow.preview_render import _workspace
+
+    try:
+        shared = _workspace() / "node_modules"
+        if (shared / "p5").is_dir():
+            _SHARED_CACHE["path"] = str(shared)
+            return shared
+    except Exception:  # noqa: BLE001 - 取不到就退回逐任务安装
+        logger.exception("共用依赖目录不可用")
+    return None
+
+
+def _link_node_modules(job_id: str, project: Path, shared: Path) -> bool:
+    """把共用的 node_modules 链到任务目录（Windows junction / 其它 symlink）。
+
+    失败返回 False，调用方退回 npm install。
+    """
+    target = project / "node_modules"
+    if target.exists() or target.is_symlink():
+        return True
+    try:
+        if os.name == "nt":
+            import subprocess as _sp
+
+            completed = _sp.run(
+                ["cmd", "/c", "mklink", "/J", str(target.resolve()), str(shared.resolve())],
+                capture_output=True, text=True, timeout=60,
+            )
+            if completed.returncode != 0:
+                return False
+        else:
+            os.symlink(shared.resolve(), target, target_is_directory=True)
+        return target.exists()
+    except Exception:  # noqa: BLE001 - 链接失败就走安装
+        logger.exception("共用依赖链接失败：%s", target)
+        return False
+
+
+def _ensure_node_modules(job_id: str, project: Path) -> None:
+    """第一次渲染前准备依赖（p5 / p5.brush / puppeteer-core）。
+
+    优先**链到全项目共用的那一份**（63MB 只存一份）；链不上才自己 npm install。
     装过就跳过（判断 node_modules 是否存在）。
     """
     node_modules = project / "node_modules"
     if node_modules.exists() and any(node_modules.iterdir()):
+        return
+
+    shared = _shared_node_modules()
+    if shared is not None and _link_node_modules(job_id, project, shared):
+        logger.info("复用共用渲染依赖：%s", shared)
         return
 
     npm = _find_npm()
@@ -1577,6 +1635,40 @@ def _job_folders() -> list[tuple[str, float, Path]]:
     return items
 
 
+def _unlink_shared_links(folder: Path) -> int:
+    """删目录前，先把指向**共用资源**的链接拆掉。
+
+    shutil.rmtree 遇到 Windows junction 会**跟进去删目标内容**——
+    任务目录里 node_modules 链的是全项目共用的那一份，
+    直接 rmtree 会把共用库（63MB，所有任务都用）删光。
+    这里先把链接本身 unlink 掉（只删链接，不碰目标），再删剩下的。
+    """
+    removed = 0
+    try:
+        entries = list(folder.rglob("node_modules"))
+    except Exception:  # noqa: BLE001
+        return 0
+    for entry in entries:
+        try:
+            if not (entry.is_symlink() or _is_reparse_point(entry)):
+                continue
+            os.unlink(str(entry))
+            removed += 1
+            logger.info("已拆掉共用依赖链接：%s", entry)
+        except Exception:  # noqa: BLE001 - 拆不掉就让后面的删除自己失败
+            logger.exception("拆共用依赖链接失败：%s", entry)
+    return removed
+
+
+def _is_reparse_point(path: Path) -> bool:
+    """Windows junction 的 is_symlink() 是 False，要用文件属性判断。"""
+    try:
+        stat = os.stat(str(path), follow_symlinks=False)
+        return bool(getattr(stat, "st_file_attributes", 0) & 0x400)  # FILE_ATTRIBUTE_REPARSE_POINT
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _remove_folder(folder: Path) -> tuple[bool, str]:
     """可靠删目录：Windows 上 node_modules / chrome 可能短暂占用文件。
 
@@ -1585,6 +1677,8 @@ def _remove_folder(folder: Path) -> tuple[bool, str]:
     """
     if not folder.exists():
         return True, ""
+    # 先拆共用资源链接，否则 rmtree 会跟进去把共用库删掉
+    _unlink_shared_links(folder)
     last = ""
     for attempt in range(3):
         try:
@@ -1758,18 +1852,56 @@ def cleanup(keep: int = 10, max_mb: int = 2000, stale_hours: float = 6.0) -> dic
     }
 
 
+def _folder_bytes(folder: Path) -> int:
+    """目录真实占用，**不跟随共用链接**。
+
+    node_modules 是链到全项目共用那一份的，跟进去统计的话：
+    - 一个任务显示 65MB（其实它自己只有 2MB）
+    - 删掉任务后下一个任务又「涨回来」，用户看到的就是「越删越多」
+
+    所以统计时遇到 reparse point / symlink 直接跳过。
+    """
+    total = 0
+    # 只对**目录**判断 reparse point：junction 一定是目录，普通文件不会是。
+    # 每个文件都 stat 一次的话，4000 个文件的任务要 600ms+，
+    # 而 stats() 是任务栏每次轮询都要调的。
+    for root, dirs, files in os.walk(folder, followlinks=False):
+        keep = []
+        for name in dirs:
+            if _is_reparse_point(Path(root) / name):
+                continue        # 共用依赖：不算进任务占用，也不跟进去遍历
+            keep.append(name)
+        dirs[:] = keep
+        for name in files:
+            try:
+                total += os.path.getsize(os.path.join(root, name))
+            except OSError:
+                continue
+    return total
+
+
 def stats() -> dict:
-    """任务占用情况（界面上显示"共 X 个 / Y MB"）。"""
+    """任务占用情况（界面上显示"共 X 个 / Y MB"）。
+
+    只算任务**自己的**文件；共用的 node_modules 不算进任何单个任务，
+    单独在 ``shared_mb`` 里报（它只存一份，删任务不会少，也不该让用户困惑）。
+    """
     folders = _job_folders()
     total = 0
     for _job_id, _stamp, folder in folders:
-        for item in folder.rglob("*"):
-            try:
-                if item.is_file():
-                    total += item.stat().st_size
-            except OSError:
-                continue
-    return {"count": len(folders), "total_mb": round(total / 1024 / 1024, 1)}
+        total += _folder_bytes(folder)
+    # 共用库大小是固定的（装完就不再变），算一次记住即可——
+    # 它有两千多个文件，每次轮询都遍历一遍会让任务栏明显卡。
+    shared_mb = _SHARED_CACHE.get("mb")
+    if shared_mb is None:
+        shared = _shared_node_modules()
+        shared_mb = round(_folder_bytes(shared) / 1024 / 1024, 1) if shared else 0.0
+        _SHARED_CACHE["mb"] = shared_mb
+    return {
+        "count": len(folders),
+        "total_mb": round(total / 1024 / 1024, 1),
+        "shared_mb": shared_mb,
+    }
 
 # ---------------------------------------------------------------------------
 # 歌词 MV：把歌词真正填进模板的 karaoke.js / config.js

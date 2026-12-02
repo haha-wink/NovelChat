@@ -4035,6 +4035,35 @@ def workflow_checks() -> None:
           animation_engine._pick_fps(10, False) >= animation_engine._pick_fps(40, False)
           >= animation_engine._pick_fps(70, False))
 
+    # ---- 磁盘占用：共用依赖只存一份，删任务要真的减 ----
+    check("空间：有共用依赖查找", callable(getattr(animation_engine, "_shared_node_modules", None)))
+    check("空间：有链接函数", callable(getattr(animation_engine, "_link_node_modules", None)))
+    check("空间：_folder_bytes 跳过共用链接",
+          "_is_reparse_point" in inspect.getsource(animation_engine._folder_bytes))
+    check("空间：stats 分开报 total_mb / shared_mb",
+          "shared_mb" in inspect.getsource(animation_engine.stats))
+
+    # 删目录前必须拆链接，否则 rmtree 会把共用库删光（63MB，所有任务都用）
+    _rm_src = inspect.getsource(animation_engine._remove_folder)
+    check("空间：删任务前先拆共用链接",
+          "_unlink_shared_links" in _rm_src, _rm_src[:120])
+    check("空间：有 reparse point 判断",
+          callable(getattr(animation_engine, "_is_reparse_point", None)))
+
+    # 实测：统计不能把共用库算进单个任务
+    _st = animation_engine.stats()
+    check("空间：stats 返回 shared_mb", "shared_mb" in _st, str(_st))
+    check("空间：任务占用不含共用依赖",
+          _st["total_mb"] < 50, f'单任务 {_st["total_mb"]}MB 不该接近共用库大小')
+
+    # stats 要快：任务栏每次轮询都调
+    import time as _time
+    _t0 = _time.time()
+    for _ in range(5):
+        animation_engine.stats()
+    _cost = (_time.time() - _t0) / 5 * 1000
+    check("空间：stats 够快（<50ms/次）", _cost < 50, f"{_cost:.0f} ms")
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
