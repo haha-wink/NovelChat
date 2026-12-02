@@ -385,37 +385,42 @@ def resume(flow: dict, *, decision: str, note: str = "", jump_to: str = "") -> d
                                     current=index, status="awaiting_review")
         return outcome
 
-    # 子图跑到尾部就结束了（没有 assembly 的断点）：这时改用全图，从当前环节续跑
-    if _ACTIVE_GRAPH.get(flow_id_now) is not None:
+    # 图已经没有 interrupt 可恢复（跑完 / 进程重启后缓存丢了）：直接把决定应用到
+    # 当前等审核的那个环节上。
+    #
+    # 以前这里用 ``if _ACTIVE_GRAPH.get(flow_id_now) is not None`` 兜着，导致
+    # 进程重启后（缓存为空）走不到这个分支，直接 invoke(Command(resume=...))——
+    # 而图已经 next=()，没有 interrupt 可恢复，invoke 什么都不做、静默返回。
+    # 用户看到的是「点了通过，界面说已通过，但库里那一环还是待审核」。
+    snapshot = None
+    try:
+        snapshot = compiled.get_state(config)
+    except Exception:  # noqa: BLE001
         snapshot = None
-        try:
-            snapshot = compiled.get_state(config)
-        except Exception:  # noqa: BLE001
-            snapshot = None
-        has_interrupt = any(
-            getattr(t, "interrupts", ()) for t in (getattr(snapshot, "tasks", ()) or ())
-        ) if snapshot else False
-        if not has_interrupt:
-            stages_now = flow.get("stages") or []
-            # 子图已跑完：用户这次要审的是「当前等审核的那个环节」。
-            # 直接把决定应用到它身上（重建子图会再停一次审核，反而吞掉这次决定）。
+    has_interrupt = any(
+        getattr(t, "interrupts", ()) for t in (getattr(snapshot, "tasks", ()) or ())
+    ) if snapshot else False
+    if not has_interrupt:
+        stages_now = flow.get("stages") or []
+        # 子图已跑完：用户这次要审的是「当前等审核的那个环节」。
+        # 直接把决定应用到它身上（重建子图会再停一次审核，反而吞掉这次决定）。
+        waiting = next((i for i, s in enumerate(stages_now)
+                        if str(s.get("status")) == "awaiting_review"), None)
+        if waiting is None:
             waiting = next((i for i, s in enumerate(stages_now)
-                            if str(s.get("status")) == "awaiting_review"), None)
-            if waiting is None:
-                waiting = next((i for i, s in enumerate(stages_now)
-                                if str(s.get("status")) not in ("approved",)), None)
-            if waiting is None:
-                return {"ok": True, "state": {}}
-            key = str(stages_now[waiting].get("key") or "")
-            if decision == "approve":
-                manager_mod._mark_approved(flow_id_now, key, note)
-                after = manager_mod.get(flow_id_now) or {}
-                stages_after = after.get("stages") or []
-                if all(str(s.get("status")) == "approved" for s in stages_after):
-                    manager_mod._mark_awaiting_final(flow_id_now)
-                return {"ok": True, "state": {}}
-            manager_mod._mark_rejected(flow_id_now, key, note)
-            return _run_from(manager_mod.get(flow_id_now) or flow, waiting, note=note)
+                            if str(s.get("status")) not in ("approved",)), None)
+        if waiting is None:
+            return {"ok": True, "state": {}}
+        key = str(stages_now[waiting].get("key") or "")
+        if decision == "approve":
+            manager_mod._mark_approved(flow_id_now, key, note)
+            after = manager_mod.get(flow_id_now) or {}
+            stages_after = after.get("stages") or []
+            if all(str(s.get("status")) == "approved" for s in stages_after):
+                manager_mod._mark_awaiting_final(flow_id_now)
+            return {"ok": True, "state": {}}
+        manager_mod._mark_rejected(flow_id_now, key, note)
+        return _run_from(manager_mod.get(flow_id_now) or flow, waiting, note=note)
 
     with _LOCK:
         if str(flow.get("id")) in _RUNNING:

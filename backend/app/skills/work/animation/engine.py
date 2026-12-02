@@ -1005,15 +1005,31 @@ def _normalize_quality(value) -> str:
     return STANDARD_QUALITY
 
 
-def _story_gate(renderer: str, prompt: str) -> bool:
-    """剧情 MV 默认走「分镜 + 试片确认」；用户明说直接出片就不拦。"""
+def _story_gate(renderer: str, prompt: str, *,
+                has_lyrics: bool = False, duration: float = 0.0) -> bool:
+    """要不要「先出分镜+试片，等用户确认再渲全片」。
+
+    只有**真正的歌词 MV** 才需要这道门：它有逐句歌词要跟画面卡点，渲错了
+    重来成本高，所以先给人看试片。
+
+    一段没有配乐、没有歌词的简单动画（「帮我做个 clawd 拿着小白花的动画」）
+    不需要确认——用户要的就是一段画面，直接渲完给他看更省事。以前不分情况
+    一律拦，用户得在任务栏再点一次「确认出片」，白白多一步。
+
+    用户明说「直接出片 / 不用确认」时也不拦。
+    """
     if str(renderer or "") != "story":
         return False
     try:
         from . import cast as cast_module
     except ImportError:  # pragma: no cover - 单独跑脚本
         return True
-    return not cast_module.skip_gate(str(prompt or ""))
+    if cast_module.skip_gate(str(prompt or "")):
+        return False
+    # 没有歌词 = 不是歌词 MV = 不需要确认分镜
+    if not has_lyrics:
+        return False
+    return True
 
 
 def create_job(
@@ -1062,7 +1078,9 @@ def create_job(
         "stage": STAGE_QUEUED,
         #: 剧情 MV 先出分镜 + 试片，用户确认后才渲全片；其它任务直渲
         "requires_confirmation": False,
-        "gate": _story_gate(renderer, prompt),
+        "gate": _story_gate(renderer, prompt,
+                            has_lyrics=bool(lyrics or lrc or lyrics_file),
+                            duration=duration),
         "gate_passed": False,
         "storyboard": "",
         "preview": "",

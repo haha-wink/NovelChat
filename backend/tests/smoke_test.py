@@ -2953,13 +2953,16 @@ def cast_checks() -> None:
               bool(loaded) and len(loaded["rows"]) == 4
               and pathlib.Path(paths["markdown"]).is_file())
 
-    # 门禁开关
-    check("门禁：剧情任务默认要确认",
-          animation_engine._story_gate("story", "做一个剧情 MV"))
+    # 门禁开关：只有真正的歌词 MV 才需要先确认分镜
+    check("门禁：歌词 MV 要确认",
+          animation_engine._story_gate("story", "做一个剧情 MV", has_lyrics=True))
+    check("门禁：没有歌词的简单动画不拦",
+          not animation_engine._story_gate("story", "帮我做个clawd拿花的动画",
+                                          has_lyrics=False))
     check("门禁：说「直接出片」就不拦",
-          not animation_engine._story_gate("story", "直接出片"))
+          not animation_engine._story_gate("story", "直接出片", has_lyrics=True))
     check("门禁：氛围动画不拦",
-          not animation_engine._story_gate("", "雨夜车站"))
+          not animation_engine._story_gate("", "雨夜车站", has_lyrics=False))
 
     # 真起一个剧情任务（假渲染器）：字段 + 分镜落盘
     job = animation_engine.create_job(
@@ -3900,6 +3903,30 @@ def workflow_checks() -> None:
           and "artifact.kind !== 'link'" in _panel_src)
     check("预览：视频用 <video> 标签带控件",
           "<video" in _panel_src and "controls" in _panel_src)
+
+    # ---- 面板点「通过」= 确认出片（不用再去任务栏点一次） ----
+    check("审核：manager 有 _confirm_render_if_waiting",
+          callable(getattr(manager, "_confirm_render_if_waiting", None)))
+    _review_src = inspect.getsource(manager.review)
+    check("审核：通过时自动确认出片",
+          "_confirm_render_if_waiting" in _review_src)
+    _cf_src = inspect.getsource(manager._confirm_render_if_waiting)
+    check("审核：只在全部环节通过后才确认",
+          "all(str(s.get(\"status\")) == \"approved\"" in _cf_src)
+    check("审核：只在任务等确认时才动手",
+          "awaiting_confirmation" in _cf_src)
+
+    # 图跑完（next=()）后 resume 仍要把决定落到库里：
+    # 以前这里被 _ACTIVE_GRAPH 缓存判断兜着，进程重启后缓存为空就静默什么都不做，
+    # 界面说「已通过」但库里那一环还是待审核。
+    _resume_src = inspect.getsource(graph_mod.resume)
+    # 只看代码行，别匹配到解释这段历史的注释
+    _resume_code = "\n".join(
+        line for line in _resume_src.splitlines()
+        if line.strip() and not line.strip().startswith("#"))
+    check("审核：无 interrupt 时也把决定写进库",
+          "has_interrupt" in _resume_code
+          and "_ACTIVE_GRAPH.get(flow_id_now) is not None" not in _resume_code)
 
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")

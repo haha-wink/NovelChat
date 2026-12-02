@@ -775,15 +775,56 @@ def review(
 
     # ---- 走 LangGraph：通过/驳回都从 checkpoint 恢复，只重跑当前节点 ----
     if _graph_ready(flow):
-        return _review_via_graph(
+        result = _review_via_graph(
             flow, stage_key=target_key, decision=decision, note=note,
             jump_to=jump_to, plan_from_user=plan_from_user,
         )
-    # 没有 checkpoint（图不可用 / 老流程）：退回手写状态机
-    return _review_legacy(
-        flow, stage_key=target_key, decision=decision, note=note,
-        jump_to=jump_to, plan_from_user=plan_from_user or [],
-    )
+    else:
+        # 没有 checkpoint（图不可用 / 老流程）：退回手写状态机
+        result = _review_legacy(
+            flow, stage_key=target_key, decision=decision, note=note,
+            jump_to=jump_to, plan_from_user=plan_from_user or [],
+        )
+    # 最后一环点了「通过」= 用户认可这一版，直接确认出片。
+    # 以前面板通过了还要去任务栏再点一次「确认出片」，同一件事点两遍。
+    if decision == "approve":
+        _confirm_render_if_waiting(flow_id)
+    return result
+
+
+def _confirm_render_if_waiting(flow_id: str) -> None:
+    """流程走到最后、渲染任务停在「等确认」时，替用户点掉那一步。
+
+    面板上的「通过」就是用户看过试片后的确认动作，任务栏不该再问一次。
+    只在任务真的停在 ``awaiting_confirmation`` 时才动手，其它状态一律不碰。
+    """
+    flow = get(flow_id)
+    if not flow:
+        return
+    stages = flow.get("stages") or []
+    if not stages:
+        return
+    # 只有全部环节都过了才算「用户认可整条流程」
+    if not all(str(s.get("status")) == "approved" for s in stages):
+        return
+    job_id = ""
+    for stage in reversed(stages):
+        data = stage.get("data") or {}
+        if data.get("job_id"):
+            job_id = str(data["job_id"])
+            break
+    if not job_id:
+        return
+    try:
+        from skills.work.animation import engine as animation_engine
+
+        job = animation_engine.job_status(job_id) or {}
+        if str(job.get("stage") or "") != "awaiting_confirmation":
+            return
+        animation_engine.confirm(job_id)
+        logger.info("工作流 %s：面板通过后自动确认出片 %s", flow_id, job_id)
+    except Exception:  # noqa: BLE001 - 自动确认失败就让用户手动点
+        logger.exception("工作流 %s：自动确认出片失败 %s", flow_id, job_id)
 
 
 def _graph_ready(flow: dict) -> bool:
