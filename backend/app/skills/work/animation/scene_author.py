@@ -338,6 +338,12 @@ clamp lerp ease easeOut backOut seg frac hash jit boilSeed random randomSeed
 rectPts ellPts rrPts starPts paint paintAt inkLine glow flash iris camBegin camEnd toScreen
 brushWipe shots drawWorld letter sfx through ribbon centred mixCol
 castPick castFigure castByName castByKey castAll clawd jump take stroll feel emotions turn spinView
+// 下面这几个是 scene_author 自己注入到 generated.js 顶部的全局
+// （见 author() 里的 payload 拼装），场景代码当然可以直接用。
+// 以前白名单漏了它们，导致每次写 SCENERY.xxx / CAST[i] 都被判
+// 「用了没声明过的变量」-> 校验必失败 -> 重试 -> 退回保底镜头，
+// 一次生成白花好几分钟。这是最贵的一个 bug。
+SCENERY CAST LINES CAPTION_SWAP
 Math PI TWO_PI abs sin cos tan asin acos atan atan2 sqrt pow exp log min max floor ceil round sign
 Object Array JSON Number String Boolean Date Error Set Map isNaN isFinite parseInt parseFloat
 Infinity NaN true false null undefined this window document console

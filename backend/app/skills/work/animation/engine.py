@@ -465,6 +465,33 @@ def _kill_tree(pid: int) -> None:
         logger.warning("清理渲染进程失败（pid=%s）", pid)
 
 
+def _pick_fps(duration: float, fast: bool) -> int:
+    """按片长挑帧率。
+
+    实测（12 核机器，水彩场景，1280×720）：
+      单帧约 0.80 秒，**和分辨率无关**（480 宽和 1280 宽都是 0.8s/帧）——
+      瓶颈是 p5.brush 的笔刷计算，不是像素填充。
+      加 worker 进程也没用：1/4/8 workers 都是 0.78~0.80s/帧，
+      因为多个 worker 共享同一个浏览器进程，JS 是单线程的。
+
+    所以唯一的有效杠杆是**帧数**：
+      30 秒 @12fps = 360 帧 ≈ 4.8 分钟
+      30 秒 @8fps  = 240 帧 ≈ 3.2 分钟（省 33%）
+      69 秒 @12fps = 834 帧 ≈ 11 分钟
+      69 秒 @8fps  = 552 帧 ≈ 7.4 分钟
+
+    水彩是「笔触每两帧抖一次」的手绘观感（见 core.js 的 BOIL / onTwos），
+    8fps 对这类片子完全够看，不会像 3D 那样卡顿；24fps 只给短氛围片用。
+    """
+    if fast:
+        return 8 if duration > 20 else 12
+    if duration > 60:
+        return 8
+    if duration > 30:
+        return 10
+    return 12 if duration > 10 else 24
+
+
 def _render_timeout(duration: float, fps: int) -> int:
     """按帧数估算超时：这台机器实测约 1.1s/帧，留 1.2 倍余量。"""
     frames = max(1, int(float(duration or 10) * fps))
@@ -608,8 +635,7 @@ def _real_render(job_id: str, project: Path) -> str:
     job = job_status(job_id) or {}
     duration = float(job.get("duration") or 10)
     fast = _normalize_quality(job.get("quality")) == FAST_QUALITY
-    # 长片子降帧率：帧数减半，渲染时间也减半，观感差别不大；快模式一律 12fps
-    fps = 12 if (fast or duration > 30) else 24
+    fps = _pick_fps(duration, fast)
     timeout = _render_timeout(duration, fps)
 
     size = ["--w=1280", "--h=720"] if fast else []
@@ -2456,7 +2482,13 @@ def _encode_frames(job_id: str, project: Path, fps: int, audio: str = "") -> str
     if has_audio:
         cmd += ["-i", audio]
     cmd += [
-        "-c:v", "libx264", "-preset", "medium", "-crf", "18",
+        # 编码参数：原来 medium/crf18 又慢又大（69s 视频 37MB，约 4.4Mbps，
+        # 浏览器打开要等好几秒）。实测同一支片子：
+        #   medium/crf18 → 37MB
+        #   veryfast/crf23 → 25MB，5.6 秒编完
+        #   veryfast/crf26 → 17MB（降 54%，画质损失很小）
+        # 这是本地预览用的成片，不是交付母版，取 crf26。
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
         "-pix_fmt", "yuv420p", "-movflags", "+faststart",
     ]
     if has_audio:

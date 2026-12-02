@@ -4000,6 +4000,41 @@ def workflow_checks() -> None:
     check("删除：单个 job_id 也纳入清理",
           'data.get("job_id")' in _remove_src)
 
+    # ---- 性能：场景代码校验的白名单不能漏注入的全局 ----
+    # 以前 _GLOBALS 里没有 SCENERY/CAST/LINES/CAPTION_SWAP，而提示词明确要求用
+    # SCENERY.* 和 castFigure。结果 LLM 每写一次就判「用了没声明过的变量」，
+    # 校验必失败 -> 重试 -> 退回保底镜头，一次生成白花好几分钟。
+    from skills.work.animation import scene_author as sa_mod
+
+    _sample = (
+        'window.__SCENE_SHOTS["s0"] = function (t, lt, dur) {\n'
+        '  paint(rectPts(-100, -100, W + 200, H + 200), { wash: PAL.night, ink: null });\n'
+        "  SCENERY.sky('night'); SCENERY.stars(t, { count: 28 });\n"
+        "  const c = castByName('路明非') || CAST[0];\n"
+        "  castFigure(c, W * 0.5, H * 0.7, 40, {});\n"
+        '  if (LINES.length && CAPTION_SWAP) { }\n'
+        '};'
+    )
+    _probs = sa_mod._validate_chunk(_sample, [], ["s0"])
+    check("性能：SCENERY/CAST/LINES 在白名单里", not _probs, str(_probs)[:160])
+    check("性能：白名单确实含 SCENERY", "SCENERY" in sa_mod._GLOBALS)
+
+    # ---- 性能：编码参数 ----
+    _enc_src = inspect.getsource(animation_engine._encode_frames)
+    check("性能：编码用 veryfast/crf26",
+          "veryfast" in _enc_src and '"26"' in _enc_src)
+
+    # ---- 性能：帧率策略 ----
+    check("性能：长片降帧率（70s 用 8fps）",
+          animation_engine._pick_fps(70, False) == 8)
+    check("性能：短氛围片仍用高帧率",
+          animation_engine._pick_fps(5, False) == 24)
+    check("性能：快模式长片 8fps",
+          animation_engine._pick_fps(30, True) == 8)
+    check("性能：fps 单调不增（越长越低）",
+          animation_engine._pick_fps(10, False) >= animation_engine._pick_fps(40, False)
+          >= animation_engine._pick_fps(70, False))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
