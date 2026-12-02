@@ -107,6 +107,27 @@ def _emit(payload: dict) -> None:
 
 
 
+#: 要产出画面/成片的意图（这三种才开面板）
+_PRODUCE_INTENTS = ("produce_image", "produce_video")
+
+
+def _wants_produce(text: str, conversation_id: str) -> bool:
+    """这句需求要不要起工作流面板。
+
+    统一走 ``agent.intent`` 的三层识别，不再用 looks_like_mv + needs_visual
+    那两个布尔——它们是纯关键词，遇到「再做一个，就上次那个感觉」必判错，
+    而且和 admin_agent 的判定是两套，容易出现「管理员认对了、群聊入口没认」。
+    """
+    try:
+        from agent import admin_agent
+
+        info = admin_agent._classify_with_context(text, conversation_id)
+        return str(info.get("intent") or "") in _PRODUCE_INTENTS
+    except Exception:  # noqa: BLE001 - 判定失败退回保守策略（不开面板）
+        logger.exception("群聊入口：意图判定失败")
+        return False
+
+
 def _workflow_review_text(flow: dict) -> str:
     """把工作流当前环节渲染成一句给用户看的话（附审核方式）。"""
     from services.workflow import stages as stage_defs
@@ -268,8 +289,7 @@ async def prepare_node(state: GroupState) -> dict:
             if command:
                 workflow_reply = str(command.get("reply") or "")
                 workflow_flow = command.get("flow")
-            elif (workflow_manager.looks_like_mv(text)
-                  and workflow_manager.needs_visual(text)
+            elif (_wants_produce(text, conversation_id)
                   and workflow_manager.can_start_new(conversation_id)):
                 started = await asyncio.to_thread(
                     functools.partial(

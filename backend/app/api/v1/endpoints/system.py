@@ -154,6 +154,29 @@ async def animation_clear() -> dict:
     )
 
 
+@router.get("/intent/stats")
+async def intent_stats() -> dict:
+    """意图识别各层命中分布：有多少句子第一层就定了、多少走了大模型。"""
+    from agent import intent as intent_mod
+
+    return intent_mod.stats()
+
+
+@router.post("/intent/classify")
+async def intent_classify(payload: dict) -> dict:
+    """调试用：给一句话，看三层各自怎么判、最终落在哪层。"""
+    from agent import intent as intent_mod
+
+    text = str((payload or {}).get("text") or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="text 不能为空")
+    context = str((payload or {}).get("context") or "")
+    return {
+        "rule": intent_mod.rule_layer(text),
+        "final": intent_mod.classify(text, context=context),
+    }
+
+
 @router.get("/animation/stats")
 async def animation_stats() -> dict:
     """任务占用：多少个、共多大（任务栏用）。"""

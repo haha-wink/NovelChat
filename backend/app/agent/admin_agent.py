@@ -938,33 +938,68 @@ INTENT_QUERY = "query"                    # 问进度/状态
 INTENT_CHAT = "chat"                      # 闲聊
 
 
-def classify_intent(text: str) -> str:
+def _recent_context(conversation_id: str, limit: int = 6) -> str:
+    """取最近几轮对话，给意图识别做指代还原用。"""
+    try:
+        from core import database as db
+
+        # list_chat_turns 第一个参数是 shelf_id 且必填，先从对话反查出来
+        conv = db.get_conversation(conversation_id) or {}
+        shelf_id = str(conv.get("shelf_id") or "")
+        if not shelf_id:
+            return ""
+        turns = db.list_chat_turns(shelf_id, conversation_id=conversation_id,
+                                   limit=limit, ascending=False) or []
+        turns = list(reversed(turns))
+    except Exception:  # noqa: BLE001 - 取不到上下文不影响判定
+        return ""
+    lines = []
+    for turn in turns[-limit:]:
+        role = str(turn.get("role") or "")
+        name = str(turn.get("speaker_name") or "")
+        content = " ".join(str(turn.get("content") or "").split())
+        if not content:
+            continue
+        who = "用户" if role == "user" else (name or role)
+        lines.append(f"{who}：{content[:160]}")
+    return "\n".join(lines)
+
+
+def _classify_with_context(text: str, conversation_id: str) -> dict:
+    """三层意图识别 + 上下文。失败退回 chat，绝不抛。"""
+    try:
+        from agent import intent as intent_mod
+
+        context = _recent_context(conversation_id)
+        result = intent_mod.classify(text, context=context)
+        logger.info("意图：%s -> %s（第 %s 层，置信 %.2f）%s", text[:40],
+                    result.get("intent"), result.get("layer"),
+                    float(result.get("confidence") or 0), result.get("reason"))
+        return result
+    except Exception:  # noqa: BLE001
+        logger.exception("管理员：意图判定失败（按闲聊处理）")
+        return {"intent": INTENT_CHAT, "confidence": 0.0, "layer": "error",
+                "reason": "判定异常"}
+
+
+def classify_intent(text: str, *, context: str = "") -> str:
     """认意图：先认「要交付什么」，再谈派给谁、用什么工具。
 
     这是主 Agent 的第一职责。判错的代价很实在：
     * 把「画一张图」当成聊天 -> 角色只能说「我没权限」，什么也不产出；
     * 把「写文案」当成要出片 -> 开一堆审核面板，用户只想看一段字。
-    """
-    body = str(text or "").strip()
-    if not body:
-        return INTENT_CHAT
-    # 问进度：不产出新东西
-    if any(word in body for word in ("进度", "好了吗", "到哪了", "还要多久", "任务号")):
-        return INTENT_QUERY
-    try:
-        from services.workflow import manager as workflow_manager
 
-        visual = workflow_manager.needs_visual(body)
-        produce = workflow_manager.looks_like_mv(body)
-        image = workflow_manager._is_image_request(body)
-    except Exception:  # noqa: BLE001 - 判定失败退回保守策略
+    判定本身交给 ``agent.intent`` 的三层流水线（关键词 → 小模型 → LLM 兜底）：
+    常见需求第一层就定、零延迟；只有「再做一个，就上次那个感觉」这种指代
+    才升级到模型，避免每句话都多等一次大模型。
+    """
+    try:
+        from agent import intent as intent_mod
+
+        return intent_mod.classify_intent(text, context=context)
+    except Exception:  # noqa: BLE001 - 三层全挂也不能挡住这一轮
         logger.exception("管理员：意图判定失败（按闲聊处理）")
         return INTENT_CHAT
-    if produce and visual:
-        return INTENT_PRODUCE_IMAGE if image else INTENT_PRODUCE_VIDEO
-    if any(word in body for word in ("写", "起草", "润色", "改一下", "总结", "整理")):
-        return INTENT_WRITE_TEXT
-    return INTENT_CHAT
 
 
 def _open_workflow(*, conversation_id: str, shelf_id: str, user_id: str,
@@ -1079,8 +1114,11 @@ async def run(
         return {"claimed": False, "summary": ""}
 
     # ---- 第一步：认意图。先弄清「用户要交付什么」，再谈派给谁、用什么工具 ----
-    intent = classify_intent(cleaned)
-    emit({"type": "admin_intent", "intent": intent, "text": cleaned[:120]})
+    # 带上最近几轮对话：「再做一个，就上次那个感觉」这类指代只能靠上下文还原。
+    intent_info = _classify_with_context(cleaned, conversation_id)
+    intent = str(intent_info.get("intent") or INTENT_CHAT)
+    emit({"type": "admin_intent", "intent": intent, "text": cleaned[:120],
+          "layer": intent_info.get("layer"), "confidence": intent_info.get("confidence")})
 
     # ---- 第二步：要看得见的产出物，就先开工作流面板 ----
     # 面板负责「拆环节 + 逐环节产出 + 最后给你预览和修改」；

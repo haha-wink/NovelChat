@@ -34,8 +34,17 @@ class Settings(BaseSettings):
     # ---------- 模型 ----------
     deepseek_api_key: str = ""
     deepseek_model: str = "deepseek-chat"
+    #: DeepSeek 接口地址（换代理/私有部署时改这里）
+    deepseek_base_url: str = "https://api.deepseek.com"
     #: 角色抽取用的模型，留空则复用 deepseek_model
     extraction_model: str = ""
+    #: 意图识别第 2 层的小模型，留空则复用 deepseek_model
+    intent_small_model: str = ""
+    #: 意图识别三层开关与阈值（高置信直接采信 / 拿不准往下走）
+    intent_enable_small: bool = True
+    intent_enable_llm: bool = True
+    intent_accept: float = 0.85
+    intent_unsure: float = 0.55
     #: 兼容旧前端：允许请求体自带 API Key（默认关闭，密钥只留在服务端）
     allow_client_api_key: bool = False
 

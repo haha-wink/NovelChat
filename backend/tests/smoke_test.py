@@ -3815,6 +3815,65 @@ def workflow_checks() -> None:
     check("拆解：outline 提示词要求必须含分镜环节",
           "必须包含一条**分镜环节**" in inspect.getsource(wf_executor._system_prompt))
 
+    # ---- 三层意图识别 ----
+    from agent import intent as intent_mod
+
+    check("意图：三层模块可用",
+          all(callable(getattr(intent_mod, name, None)) for name in
+              ("rule_layer", "small_layer", "llm_layer", "classify")))
+
+    # 第 1 层：常见需求零延迟定下来，不花钱
+    _rule_cases = [
+        ("帮我画一个粉色的clawd", intent_mod.INTENT_PRODUCE_IMAGE),
+        ("画一张海报", intent_mod.INTENT_PRODUCE_IMAGE),
+        ("帮我生成一个clawd的动画", intent_mod.INTENT_PRODUCE_VIDEO),
+        ("做一支 MV", intent_mod.INTENT_PRODUCE_VIDEO),
+        ("帮我写一段文案", intent_mod.INTENT_WRITE_TEXT),
+        ("那个任务进度怎么样了", intent_mod.INTENT_QUERY),
+        ("帮我写个剧本，不要画", intent_mod.INTENT_WRITE_TEXT),
+    ]
+    _bad = [(text, want, intent_mod.rule_layer(text)["intent"])
+            for text, want in _rule_cases
+            if intent_mod.rule_layer(text)["intent"] != want]
+    check("意图：第1层关键词判定正确", not _bad, str(_bad[:3]))
+
+    # 关键词误伤：「图书馆」「计划」不能被当成要画图
+    check("意图：第1层不把「图书馆」当画图",
+          intent_mod.rule_layer("图书馆里有没有这本书")["intent"] == intent_mod.INTENT_CHAT)
+    check("意图：第1层不把「计划」当画图",
+          intent_mod.rule_layer("下周的计划怎么排")["intent"] == intent_mod.INTENT_CHAT)
+
+    # 第 1 层拿不准时置信度要低，才会往下走
+    _unsure = intent_mod.rule_layer("再做一个，就上次那个感觉，但换成蓝色的")
+    check("意图：指代句在第1层是低置信（会往下走）",
+          _unsure["confidence"] < intent_mod.ACCEPT, str(_unsure))
+    check("意图：空输入直接判闲聊",
+          intent_mod.rule_layer("")["intent"] == intent_mod.INTENT_CHAT)
+
+    # 三层开关 / 阈值可配置
+    _acc, _uns = intent_mod._thresholds()
+    check("意图：阈值可配置", 0 < _uns <= _acc <= 1, f"{_uns}/{_acc}")
+    check("意图：层开关可配置",
+          isinstance(intent_mod._enabled("small"), bool)
+          and isinstance(intent_mod._enabled("llm"), bool))
+
+    # 统计：能看出各层占比
+    intent_mod.reset_stats()
+    intent_mod.classify("帮我画一只clawd")
+    _st = intent_mod.stats()
+    check("意图：统计记录第1层命中", _st["counts"]["rule"] >= 1, str(_st))
+    check("意图：统计给得出占比", "rule_ratio" in _st and "llm_ratio" in _st)
+
+    # 群聊入口和管理员走同一套判定（以前是两套）
+    from agent import group_graph as _gg
+
+    check("意图：群聊入口复用三层判定",
+          "_classify_with_context" in inspect.getsource(_gg._wants_produce))
+    check("意图：管理员判定也走三层",
+          "intent_mod.classify" in inspect.getsource(admin_agent._classify_with_context))
+    check("意图：判定带上下文",
+          "context" in inspect.getsource(admin_agent._classify_with_context))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
