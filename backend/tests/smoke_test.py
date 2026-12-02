@@ -3959,12 +3959,46 @@ def workflow_checks() -> None:
           "!MEDIA.flat" in _core and "grainC" in _core)
     check("风格：flat 下 wash 转纯色平涂",
           "MEDIA.flat && o.wash" in _core)
-    check("风格：flat 下填充无渗色无纹理",
-          "MEDIA.flat ? 0 : (o.bleed" in _core)
+    check("风格：填充路径不碰 fillBleed/fillTexture（会炸）",
+          "brush.fillBleed(o.bleed" not in _core
+          and "brush.fillTexture(o.tex" not in _core)
+    check("风格：polygon 前先 noWash（wash 会激活 shader 导致崩溃）",
+          "brush.noStroke(); brush.noHatch(); brush.noWash();" in _core)
     _sg = _Path2("backend/app/skills/work/animation/scene_gen.py").read_text(encoding="utf-8")
     check("风格：场景注入 applyMedia", "applyMedia(pack)" in _sg)
     check("风格：flat 天空用纯色块不用渐变带",
           "if (MEDIA.flat) {" in _sg and "天空用**三段纯色**" in _sg)
+
+    # ---- p5.brush 崩溃修复（这是「试片渲染失败」的真因） ----
+    # wash()/fill() 会激活笔刷，此时 polygon 走描边 shader，
+    # 而 shader 在无头 Chrome 里建非法尺寸的 OffscreenCanvas 直接抛
+    # "Failed to construct 'OffscreenCanvas': Value is not of type 'unsigned long'"
+    _core2 = _Path2("backend/data/animation/_preview/src/core.js").read_text(encoding="utf-8")
+    check("渲染：polygon 前重置 wash/hatch/stroke",
+          "brush.noStroke(); brush.noHatch(); brush.noWash();" in _core2)
+    check("渲染：fill 路径不调 fillTexture（会炸）",
+          "brush.fillTexture(o.tex" not in _core2)
+    check("渲染：fillOp 为 0 时不调 brush.fill",
+          "Number(fillOp) > 0" in _core2)
+
+    # ---- 任务栏与工作流一一对应 ----
+    check("任务栏：流程视图带 job_id",
+          "_flow_job_id" in inspect.getsource(manager.public))
+    check("任务栏：流程视图带片长",
+          "_flow_duration" in inspect.getsource(manager.public))
+
+    _app_src = _Path2("frontend/src/stores/app.js").read_text(encoding="utf-8")
+    check("任务栏：以工作流为准，渲染任务去重",
+          "claimed" in _app_src and "looseJobs" in _app_src)
+    check("任务栏：已归属工作流的渲染任务不再单独显示",
+          ".filter((job) => !claimed.has(job.id))" in _app_src)
+
+    # ---- 删除要连渲染任务一起清 ----
+    _remove_src = inspect.getsource(manager.remove)
+    check("删除：清掉流程的渲染任务目录",
+          "animation_engine.delete_job" in _remove_src)
+    check("删除：单个 job_id 也纳入清理",
+          'data.get("job_id")' in _remove_src)
 
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")

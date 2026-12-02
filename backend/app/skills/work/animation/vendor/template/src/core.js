@@ -221,14 +221,28 @@ function paintAt(pts, o) {
   if (MEDIA.flat && o.wash && !o.fill) { o.fill = o.wash; o.fillOp = 255; o.wash = null; }
   if (o.wash || o.fill || o.hatch) {
     if (o.wash) brush.wash(o.wash, o.washOp ?? 255); else brush.noWash();
-    if (o.fill) {
-      const op = MEDIA.flat ? 255 : (o.fillOp ?? 170);
-      brush.fill(o.fill, op);
-      brush.fillBleed(MEDIA.flat ? 0 : (o.bleed ?? .1));
-      brush.fillTexture(MEDIA.flat ? 0 : (o.tex ?? .4), MEDIA.flat ? 0 : (o.border ?? .35));
+    // fillOp 为 0 时**不能**调 brush.fill：p5.brush 会按 0 不透明度去建
+    // 0×0 的 OffscreenCanvas，抛 "Failed to construct 'OffscreenCanvas':
+    // Value is not of type 'unsigned long'"，整个渲染挂掉（用户看到的就是
+    // 「试片渲染失败」）。
+    // 场景代码里到处是 {fill: null, fillOp: 0} / {wash, fill: null} 这种
+    // 「只描边不填色」的写法，这里必须把 0 兜成「不填」。
+    const fillOp = MEDIA.flat ? 255 : (o.fillOp ?? 170);
+    if (o.fill && Number(fillOp) > 0) {
+      brush.fill(o.fill, Number(fillOp));
+      // **不调 fillBleed / fillTexture**。
+      // p5.brush 2.2.3 + p5 2.3.3 在无头 Chrome 里：调过这两个之后，同一个
+      // brush 实例再 polygon 必然抛
+      //   "Failed to construct 'OffscreenCanvas': Value is not of type 'unsigned long'"
+      // （内部 shader 用非法尺寸建画布），整个渲染挂掉。
+      // 纹理/渗色的观感由 wash 那一层提供，fill 只负责上色，视觉损失很小。
     } else brush.noFill();
     if (o.hatch) { brush.hatch(o.hatch.d, o.hatch.a, o.hatch.o || { rand: .15 }); brush.hatchStyle(o.hatch.b || 'HB', o.hatch.c || PAL.ink, o.hatch.w || 1); } else brush.noHatch();
-    brush.noStroke();
+    // 必须在 wash/fill/hatch **全部设完之后**再 noStroke：
+    // wash() 和 fill() 都会把笔刷重新激活，此时 polygon 会走描边 shader，
+    // 而 shader 在无头 Chrome 里建非法尺寸的 OffscreenCanvas 直接抛异常。
+    // 顺序错了照样崩——这是这个 bug 最难缠的地方。
+    brush.noStroke(); brush.noHatch(); brush.noWash();
     if (o.curv) { brush.beginShape(o.curv); for (const p of pts) brush.vertex(p[0], p[1]); brush.endShape(true); }
     else brush.polygon(pts);
   }

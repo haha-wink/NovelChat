@@ -1182,37 +1182,53 @@ async function loadTasks(conversationId = group.conversationId) {
   }
   taskPanel.loading = true
   try {
-    const jobs = await api(
-      `/api/animation?limit=30&conversation_id=${encodeURIComponent(cid)}`
-    )
+    // 任务栏 = 工作流列表（一个工作流 = 一个任务）。
+    //
+    // 以前这里同时拉 /api/animation（渲染任务）和工作流，两边各出一份：
+    // 同一个任务在任务栏出现两次，而且渲染任务是「全局」的（换对话还在），
+    // 用户看到一堆对不上面板的条目。
+    //
+    // 现在以工作流为准：渲染任务只作为工作流内部的一个 job_id 存在，
+    // 不再单独占一行。没有工作流的历史渲染任务仍然显示（兼容老数据）。
+    const [jobs, flowResp] = await Promise.all([
+      api(`/api/animation?limit=30&conversation_id=${encodeURIComponent(cid)}`)
+        .catch(() => []),
+      api(`/api/workflow/list?conversation_id=${encodeURIComponent(cid)}&full=0`)
+        .catch(() => null),
+    ])
     // 切对话时旧请求可能后到：对不上就丢掉
     if (taskPanel.conversationId !== cid) return
-    taskPanel.jobs = Array.isArray(jobs) ? jobs : []
-    // 工作流也是任务：面板起来了，任务栏就必须有对应的条目
-    // （以前任务栏只读 /api/animation，出图流程不进渲染队列，所以任务栏是空的）。
-    try {
-      const flows = await api(
-        `/api/workflow/list?conversation_id=${encodeURIComponent(cid)}&full=0`
-      )
-      const list = Array.isArray(flows?.flows) ? flows.flows : []
-      const flowJobs = list.map((flow) => ({
+
+    const list = Array.isArray(flowResp?.flows) ? flowResp.flows : []
+    // 工作流已经接管了哪些渲染任务：这些不再单独显示，避免重复
+    const claimed = new Set()
+    const flowJobs = list.map((flow) => {
+      const stages = flow.stages || []
+      const jobId = (flow.job_id
+        || [...stages].reverse().map((s) => s.job_id).find(Boolean)
+        || '')
+      if (jobId) claimed.add(jobId)
+      const imageArtifact = stages
+        .flatMap((s) => s.artifacts || [])
+        .find((a) => String(a.url || '').includes('/image'))
+      return {
         id: flow.id,
         is_workflow: true,
+        job_id: jobId,
         prompt: flow.title || flow.task || '',
         status: flow.status,
-        progress: null,
-        stage_title: (flow.stages?.[flow.current] || {}).title || '',
-        stage_done: (flow.stages || []).filter((s) => s.status === 'approved').length,
-        stage_total: (flow.stages || []).length,
-        image: (flow.stages || []).flatMap((s) => s.artifacts || [])
-          .find((a) => a.url?.includes('/api/workflow/image'))?.url || '',
-      }))
-      if (taskPanel.conversationId === cid) {
-        taskPanel.jobs = [...flowJobs, ...taskPanel.jobs]
+        stage_title: (stages[flow.current] || {}).title || '',
+        stage_done: stages.filter((s) => s.status === 'approved').length,
+        stage_total: stages.length,
+        image: imageArtifact?.url || '',
+        duration: flow.duration || 0,
       }
-    } catch (failure) {
-      // 工作流列表拉不到不影响渲染任务列表
-    }
+    })
+
+    const looseJobs = (Array.isArray(jobs) ? jobs : [])
+      .filter((job) => !claimed.has(job.id))
+
+    taskPanel.jobs = [...flowJobs, ...looseJobs]
     const stat = await api('/api/animation/stats').catch(() => null)
     if (stat && taskPanel.conversationId === cid) taskPanel.stats = stat
   } catch (failure) {

@@ -358,9 +358,35 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
         "status": flow.get("status"),
         "current": int(flow.get("current") or 0),
         "stages": stages,
+        # 这条流程产出的渲染任务：任务栏靠它把「工作流」和「渲染任务」对上，
+        # 避免同一个任务在任务栏出现两行（一行 wf_、一行 anim_）。
+        "job_id": _flow_job_id(flow),
+        "duration": _flow_duration(flow),
         "created_at": flow.get("created_at"),
         "updated_at": flow.get("updated_at"),
     }
+
+
+def _flow_job_id(flow: dict) -> str:
+    """这条流程最后一次起的渲染任务 id（没有就空）。"""
+    for stage in reversed(flow.get("stages") or []):
+        job_id = str((stage.get("data") or {}).get("job_id") or "").strip()
+        if job_id:
+            return job_id
+    return ""
+
+
+def _flow_duration(flow: dict) -> float:
+    """片长（从最后一个带 duration 的环节取）。"""
+    for stage in reversed(flow.get("stages") or []):
+        value = (stage.get("data") or {}).get("duration")
+        try:
+            number = float(value or 0)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            return round(number, 1)
+    return 0.0
 
 
 def _preview(data: dict) -> str:
@@ -1117,6 +1143,10 @@ def remove(flow_id: str) -> dict:
                 files.append(text)
         for job_id in data.get("jobs") or []:
             files.extend(_job_files(str(job_id)))
+        # 单个 job_id 也要删：成片/试片整个任务目录（几 MB 到几十 MB）
+        single = str(data.get("job_id") or "").strip()
+        if single:
+            files.extend(_job_files(single))
 
     removed: list[str] = []
     for raw in dict.fromkeys(files):
@@ -1132,6 +1162,19 @@ def remove(flow_id: str) -> dict:
                 removed.append(str(path))
         except Exception:  # noqa: BLE001 - 删不掉的文件不影响流程删除
             logger.exception("工作流：删除产物失败 %s", path)
+
+    # 渲染任务从内存里也摘掉：只删目录的话，_JOBS 里还挂着这个任务，
+    # 任务栏下次轮询又会把它翻出来（用户看到「删了还在」）。
+    for stage in flow.get("stages") or []:
+        job_id = str((stage.get("data") or {}).get("job_id") or "").strip()
+        if not job_id:
+            continue
+        try:
+            from skills.work.animation import engine as animation_engine
+
+            animation_engine.delete_job(job_id)
+        except Exception:  # noqa: BLE001 - 任务已不存在等情况直接跳过
+            logger.exception("工作流：删除渲染任务失败 %s", job_id)
 
     # 检查点也一起清：不然 checkpoint 库里留着这个流程的残影
     try:
