@@ -372,6 +372,8 @@ __SCENES__
     const pack = STYLE_PACK || {};
     if (pack.paper) PAL.paper = pack.paper;
     if (pack.ink) PAL.ink = pack.ink;
+    // 介质：paint（水彩笔刷，默认）/ flat（纯色平涂 + 硬描边）
+    if (typeof applyMedia === 'function') applyMedia(pack);
     const hue = Number(pack.hue) || 0;
     const sat = (pack.sat === undefined || pack.sat === null) ? 1 : Number(pack.sat);
     const light = (pack.light === undefined || pack.light === null) ? 1 : Number(pack.light);
@@ -466,6 +468,17 @@ __SCENES__
   // 天空：从顶到地平线铺 4 条渐变色带（顶色 → 接缝色 → 地面色，到地平线正好等于地面色，不留台阶）
   // 地平线以下铺地面色，接缝处再加一层很淡的雾
   function skyBands(top, bot, seam, seamY) {
+    // 平面介质：天空用**三段纯色**，不要 5 条渐变带。
+    // 渐变带是水彩的画法（颜料一层层罩染），平面风里会显得脏，
+    // 而且和硬描边冲突——用户要的是矢量卡通那种干净的色块。
+    if (MEDIA.flat) {
+      const mid = mixCol(top, bot, 0.5);
+      slab(-900, -240, W + 1800, (seamY + 240) * 0.55, { fill: top, ink: null });
+      slab(-900, -240 + (seamY + 240) * 0.55, W + 1800, (seamY + 240) * 0.25, { fill: mid, ink: null });
+      slab(-900, seamY - (seamY + 240) * 0.2, W + 1800, (seamY + 240) * 0.2 + 2, { fill: bot, ink: null });
+      slab(-900, seamY, W + 1800, H + 300, { fill: bot, ink: null });
+      return;
+    }
     const n = 5;
     for (let i = 0; i < n; i++) {
       const u = i / n;

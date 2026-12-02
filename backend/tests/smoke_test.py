@@ -3928,6 +3928,44 @@ def workflow_checks() -> None:
           "has_interrupt" in _resume_code
           and "_ACTIVE_GRAPH.get(flow_id_now) is not None" not in _resume_code)
 
+    # ---- 多风格：flat 是「换画法」，不只是换调色 ----
+    from skills.work.animation import styles as style_mod
+
+    _keys = [item["key"] for item in style_mod.catalog()]
+    check("风格：flat 在目录里", "flat" in _keys, str(_keys))
+    check("风格：flat 的介质是 flat（换画法）",
+          style_mod.STYLES["flat"].get("media") == "flat")
+    check("风格：flat 描边加粗",
+          float(style_mod.STYLES["flat"].get("inkScale") or 1) > 1)
+    check("风格：水彩仍是 paint 介质",
+          style_mod.STYLES["watercolor"].get("media") in (None, "paint"))
+    check("风格：识别「平面卡通」",
+          style_mod.resolve_style("帮我做个平面卡通的动画") == "flat")
+    check("风格：识别「扁平/矢量」",
+          style_mod.resolve_style("要矢量风") == "flat"
+          and style_mod.resolve_style("扁平风格") == "flat")
+    check("风格：水彩仍能认出",
+          style_mod.resolve_style("水彩风") == "watercolor")
+    _pack = style_mod.style_pack("flat")
+    check("风格：style_pack 带 media/inkScale",
+          _pack.get("media") == "flat" and _pack.get("inkScale", 0) > 1, str(_pack))
+    check("风格：水彩的 style_pack 是 paint",
+          style_mod.style_pack("watercolor").get("media") == "paint")
+
+    # 渲染层要真的把 media 用起来（不能只写进 JSON 不生效）
+    _core = _Path2("backend/data/animation/_preview/src/core.js").read_text(encoding="utf-8")
+    check("风格：core.js 有介质层 applyMedia", "function applyMedia" in _core)
+    check("风格：flat 下跳过纸纹",
+          "!MEDIA.flat" in _core and "grainC" in _core)
+    check("风格：flat 下 wash 转纯色平涂",
+          "MEDIA.flat && o.wash" in _core)
+    check("风格：flat 下填充无渗色无纹理",
+          "MEDIA.flat ? 0 : (o.bleed" in _core)
+    _sg = _Path2("backend/app/skills/work/animation/scene_gen.py").read_text(encoding="utf-8")
+    check("风格：场景注入 applyMedia", "applyMedia(pack)" in _sg)
+    check("风格：flat 天空用纯色块不用渐变带",
+          "if (MEDIA.flat) {" in _sg and "天空用**三段纯色**" in _sg)
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

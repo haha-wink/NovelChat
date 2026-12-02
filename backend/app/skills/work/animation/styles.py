@@ -19,6 +19,15 @@ STYLES: dict[str, dict] = {
         "paper": "#F3EBDC", "ink": "#2B2233",
         "hue": 0, "sat": 1.0, "light": 1.0, "overlay": "none",
     },
+    "flat": {
+        "label": "平面卡通",
+        # 换**画法**而不是只换调色：纯色平涂、无渗色、无纸纹、描边加粗。
+        # 抖音/YouTube 上大量手绘风 MV 是这种观感，比水彩更容易读清画面。
+        "words": ("平面", "扁平", "矢量", "flat", "vector", "卡通", "简洁风", "插画风"),
+        "paper": "#FFFDF8", "ink": "#1A1620",
+        "hue": 0, "sat": 1.15, "light": 1.02, "overlay": "none",
+        "media": "flat", "inkScale": 1.6,
+    },
     "pixel": {
         "label": "像素",
         "words": ("像素", "pixel", "8bit", "8-bit", "点阵"),
@@ -71,7 +80,7 @@ STYLES: dict[str, dict] = {
 
 #: 识别顺序：先具体后笼统；watercolor 是兜底，不参与关键词匹配
 ORDER: tuple[str, ...] = (
-    "pixel", "ink", "neon", "film", "noir", "pastel", "anime", "sunset", "watercolor",
+    "pixel", "flat", "ink", "neon", "film", "noir", "pastel", "anime", "sunset", "watercolor",
 )
 
 DEFAULT = "watercolor"
@@ -107,6 +116,9 @@ def style_pack(key: str) -> dict:
         "sat": item["sat"],
         "light": item["light"],
         "overlay": item["overlay"],
+        # 介质：paint = 水彩笔刷（默认），flat = 纯色平涂 + 硬描边
+        "media": str(item.get("media") or "paint"),
+        "inkScale": float(item.get("inkScale") or 1),
     }
 
 

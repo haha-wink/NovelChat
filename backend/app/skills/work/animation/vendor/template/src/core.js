@@ -189,11 +189,44 @@ function centred(pts, draw) {
   const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   push(); translate(cx, cy); draw(pts.map(([x, y]) => [x - cx, y - cy])); pop();
 }
+// ---------- 介质（画法）----------
+// 模板默认是「水彩笔刷」：有渗色(bleed)、纸纹(tex)、细墨线。STYLE_PACK 可以把整幅
+// 切到「平面」：纯色平涂、无纹理、硬描边——就是 flat / 矢量卡通那种观感。
+// 这一层必须放在 paintAt 里统一拦截：场景代码里有几百处 paint() 调用，
+// 逐个改不现实，而且新写的场景又会退回水彩。
+const MEDIA = {
+  // flat = 平面卡通：不渗色、不带纹理、描边更粗更硬
+  flat: false,
+  inkScale: 1,     // 描边粗细倍率（平面风描边要更实）
+  fillOp: 255,     // 填充不透明度下限（水彩默认 170 会透出底色）
+};
+function applyMedia(pack) {
+  const media = String((pack && pack.media) || "paint");
+  MEDIA.flat = media === "flat";
+  MEDIA.inkScale = Number(pack && pack.inkScale) || (MEDIA.flat ? 1.6 : 1);
+  MEDIA.fillOp = MEDIA.flat ? 255 : 0;
+}
+
 function paint(pts, o = {}) { centred(pts, (P) => paintAt(P, o)); }
 function paintAt(pts, o) {
+  // 平面介质：把「水彩参数」翻译成「平涂参数」
+  if (MEDIA.flat) {
+    o = Object.assign({}, o);
+    if (o.wash) { o.fill = o.fill || o.wash; o.fillOp = 255; o.wash = null; }
+    if (o.fill) { o.tex = 0; o.bleed = 0; o.fillOp = 255; o.border = 0; }
+    if (o.ink !== null && o.ink !== undefined) o.sw = (o.sw ?? 1) * MEDIA.inkScale;
+  }
+  // 平面介质：wash（水彩晕染）转成纯色平涂——wash 自带边缘渗色和深浅变化，
+  // 留着的话天空/草地还会是水彩渐变，和硬描边冲突。
+  if (MEDIA.flat && o.wash && !o.fill) { o.fill = o.wash; o.fillOp = 255; o.wash = null; }
   if (o.wash || o.fill || o.hatch) {
     if (o.wash) brush.wash(o.wash, o.washOp ?? 255); else brush.noWash();
-    if (o.fill) { brush.fill(o.fill, o.fillOp ?? 170); brush.fillBleed(o.bleed ?? .1); brush.fillTexture(o.tex ?? .4, o.border ?? .35); } else brush.noFill();
+    if (o.fill) {
+      const op = MEDIA.flat ? 255 : (o.fillOp ?? 170);
+      brush.fill(o.fill, op);
+      brush.fillBleed(MEDIA.flat ? 0 : (o.bleed ?? .1));
+      brush.fillTexture(MEDIA.flat ? 0 : (o.tex ?? .4), MEDIA.flat ? 0 : (o.border ?? .35));
+    } else brush.noFill();
     if (o.hatch) { brush.hatch(o.hatch.d, o.hatch.a, o.hatch.o || { rand: .15 }); brush.hatchStyle(o.hatch.b || 'HB', o.hatch.c || PAL.ink, o.hatch.w || 1); } else brush.noHatch();
     brush.noStroke();
     if (o.curv) { brush.beginShape(o.curv); for (const p of pts) brush.vertex(p[0], p[1]); brush.endShape(true); }
@@ -308,7 +341,9 @@ function composite(t) {
   c.globalCompositeOperation = 'source-over'; c.globalAlpha = 1;
   c.drawImage(drawingContext.canvas, 0, 0, W, H);
   drawLetters(c);
-  if (!PROJECT.pixel) {
+  // 纸纹是「颜料渗进纸里」的观感。平面介质不要这层——留着整幅就会显得脏、
+  // 像蒙了层灰，看起来还是水彩而不是矢量卡通。
+  if (!PROJECT.pixel && !MEDIA.flat) {
     c.globalCompositeOperation = 'multiply'; c.drawImage(grainC, 0, 0, W, H);
   }
   c.globalCompositeOperation = 'source-over';
