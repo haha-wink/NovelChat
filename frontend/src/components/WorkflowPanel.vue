@@ -91,16 +91,31 @@
         <!-- 图片是这一环的成果，放最上面：用户先看画，再读说明，最后写意见。
              以前图在文字下面，图一高就把上面的说明盖住了。 -->
         <div v-if="currentOf(flow).artifacts?.length" class="wf-artifacts">
+          <!-- 产物按 kind 分开渲染：视频用 video，图片用 img，
+               分镜表这种文本链接不能当图片塞进 <img>（会加载失败留个破图）。 -->
           <a
             v-for="artifact in currentOf(flow).artifacts"
             :key="artifact.url"
             class="wf-artifact"
+            :class="{ 'is-link': artifact.kind === 'link' }"
             :href="artifact.url"
             target="_blank"
             rel="noreferrer"
             :title="artifact.label"
           >
-            <img :src="artifact.url" :alt="artifact.label" loading="lazy" />
+            <video
+              v-if="artifact.kind === 'video'"
+              :src="artifact.url"
+              controls
+              playsinline
+              preload="metadata"
+            ></video>
+            <img
+              v-else-if="artifact.kind !== 'link'"
+              :src="artifact.url"
+              :alt="artifact.label"
+              loading="lazy"
+            />
             <span>{{ artifact.label }}</span>
           </a>
         </div>

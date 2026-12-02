@@ -3874,6 +3874,33 @@ def workflow_checks() -> None:
     check("意图：判定带上下文",
           "context" in inspect.getsource(admin_agent._classify_with_context))
 
+    # ---- 成片环节要能看到预览（以前只存 job_id，面板上只有一行字） ----
+    _asm_src = inspect.getsource(wf_executor._assemble)
+    check("预览：片长取引擎算出来的值（不只看 spec.sync）",
+          "real_duration" in _asm_src and "job.get(\"duration\")" in _asm_src)
+    check("预览：成片环节存下 preview/dir",
+          '"preview": preview' in _asm_src and '"dir": storyboard' in _asm_src)
+
+    check("预览：面板把渲染任务翻成产物",
+          callable(getattr(manager, "_job_artifacts", None)))
+    _ja_src = inspect.getsource(manager._job_artifacts)
+    check("预览：试片接成可访问 URL",
+          "/preview" in _ja_src, _ja_src[:120])
+    check("预览：成片接成 video 产物",
+          "/video" in _ja_src and '"video"' in _ja_src)
+    check("预览：分镜表标成 link（不能当图片渲染）",
+          '"link"' in _ja_src)
+
+    # 面板产物按 kind 分开渲染：分镜表是 markdown，塞进 <img> 会留个破图
+    from pathlib import Path as _Path2
+
+    _panel_src = _Path2("frontend/src/components/WorkflowPanel.vue").read_text(encoding="utf-8")
+    check("预览：前端按 kind 区分 video/img/link",
+          "artifact.kind === 'video'" in _panel_src
+          and "artifact.kind !== 'link'" in _panel_src)
+    check("预览：视频用 <video> 标签带控件",
+          "<video" in _panel_src and "controls" in _panel_src)
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

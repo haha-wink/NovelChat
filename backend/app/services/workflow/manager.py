@@ -267,6 +267,36 @@ def _admin_note(flow: dict) -> str:
     return head + body
 
 
+def _job_artifacts(job_id: str, data: dict) -> list[dict]:
+    """渲染任务 → 面板产物（试片 / 成片 / 分镜表）。
+
+    面板要能直接看到画面，所以这里把任务目录里的东西翻译成可访问的 URL。
+    """
+    out: list[dict] = []
+    try:
+        from skills.work.animation import engine as animation_engine
+
+        job = animation_engine.job_status(job_id) or {}
+    except Exception:  # noqa: BLE001 - 任务查不到不影响面板
+        logger.exception("工作流：读取渲染任务失败 %s", job_id)
+        job = {}
+
+    # 成片（渲完了）
+    video = str(job.get("video") or "").strip()
+    if video:
+        out.append({"label": "成片", "url": f"/api/animation/{job_id}/video",
+                    "kind": "video"})
+    # 试片（剧情 MV 渲全片前先给人看这个）
+    preview = str(job.get("preview") or "").strip() or str(data.get("preview") or "").strip()
+    if preview:
+        out.append({"label": "试片", "url": f"/api/animation/{job_id}/preview",
+                    "kind": "image"})
+    if job.get("has_storyboard") or job.get("storyboard"):
+        out.append({"label": "分镜表", "url": f"/api/animation/{job_id}/storyboard",
+                    "kind": "link"})
+    return out
+
+
 def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
     """给前端/管理员的视图（data 体积大，默认只留摘要）。"""
     if not flow:
@@ -300,6 +330,18 @@ def public(flow: Optional[dict], *, full: bool = False) -> Optional[dict]:
             item["image"] = url
             item["artifacts"] = list(item["artifacts"]) + [
                 {"label": "生成的图片", "url": url}]
+
+        # 成片环节：把渲染任务的试片/成片接进来，面板才能「看得到」动画。
+        # 以前只存了 job_id，用户看到的是「已开始渲染」一行字，没有画面。
+        job_id = str(data.get("job_id") or "").strip()
+        if job_id:
+            item["job_id"] = job_id
+            extra = _job_artifacts(job_id, data)
+            if extra:
+                item["artifacts"] = list(item["artifacts"]) + extra
+                first_image = next((a for a in extra if a.get("kind") == "image"), None)
+                if first_image:
+                    item["image"] = first_image["url"]
         if full:
             item["data"] = data
         else:

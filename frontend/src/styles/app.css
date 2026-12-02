@@ -2273,7 +2273,8 @@ body.resizing-task {
   max-width: 560px;
 }
 
-.wf-artifact img {
+.wf-artifact img,
+.wf-artifact video {
   width: 100%;
   /* 出图是 16:9，先按比例占位：图没加载完也不会塌成一条缝把下面的字顶上去 */
   aspect-ratio: 16 / 9;
@@ -2283,6 +2284,30 @@ body.resizing-task {
   border: 1px solid rgba(43, 34, 51, 0.16);
   background: #141824;
   display: block;
+}
+
+/* 纯链接产物（分镜表）：不占画面位，做成一行小按钮。
+   必须覆盖 .wf-artifact 的 width:240px + column——否则会变成一条窄长条。 */
+.wf-artifacts > .wf-artifact.is-link {
+  display: inline-flex;
+  flex: 0 0 auto;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  width: auto;
+  max-width: none;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(43, 34, 51, 0.16);
+  background: #faf8f5;
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.wf-artifact.is-link::before {
+  content: '📄';
+  margin-right: 4px;
 }
 
 .wf-artifact span {

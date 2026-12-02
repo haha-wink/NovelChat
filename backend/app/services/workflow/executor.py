@@ -702,10 +702,20 @@ def _assemble(flow: dict, *, note: str = "") -> dict:
         spec=spec,
     )
     job_id = str(job.get("id") or "")
+    # 片长以**引擎算出来的**为准：工作流只给了分镜行，真正时长是引擎按行算的
+    # （sync 环节常常没有产出，直接取 spec.sync.duration 会拿到 0，面板就显示「片长 —s」）。
+    real_duration = float(job.get("duration") or 0) or duration
+    if not real_duration:
+        rows = spec["storyboard"]["rows"]
+        last = rows[-1] if rows else {}
+        real_duration = float(last.get("t1") or 0) or 0.0
+    preview = str(job.get("preview") or "")
+    storyboard = str(job.get("dir") or "")
     return {
         "summary": (f"已开始渲染成片（任务 {job_id}），分镜 {len(spec['storyboard']['rows'])} 行、"
-                    f"片长 {duration or '—'}s、风格 {style}。任务栏可以看试片/进度。"),
-        "data": {"job_id": job_id, "duration": duration, "style": style},
+                    f"片长 {real_duration or '—'}s、风格 {style}。任务栏可以看试片/进度。"),
+        "data": {"job_id": job_id, "duration": round(real_duration, 1), "style": style,
+                 "preview": preview, "dir": storyboard},
         "degraded": False,
     }
 
