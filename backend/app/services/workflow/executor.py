@@ -108,7 +108,7 @@ def _api_key() -> str:
 _LAST_ERROR = ""
 
 
-def _llm_json(system: str, user: str, *, max_tokens: int = 3200) -> dict:
+def _llm_json(system: str, user: str, *, max_tokens: int = 6000) -> dict:
     """同步调 DeepSeek 并解析 JSON；失败重试一次，仍失败返回 {}（调用方走兜底）。"""
     global _LAST_ERROR
     from openai import OpenAI
@@ -164,13 +164,82 @@ def _parse_json(raw: str) -> dict:
         payload = json.loads(text)
     except Exception:  # noqa: BLE001
         start, end = text.find("{"), text.rfind("}")
-        if start < 0 or end <= start:
+        if start < 0:
+            return {}
+        if end > start:
+            try:
+                payload = json.loads(text[start:end + 1])
+                return payload if isinstance(payload, dict) else {}
+            except Exception:  # noqa: BLE001
+                pass
+        # 模型写太长被 max_tokens 截断：把没闭合的括号补齐再试一次。
+        # 不救的话这一环直接判「无法解析」，用户看到的是环节莫名重试两次。
+        salvaged = _close_json(text[start:])
+        if not salvaged:
             return {}
         try:
-            payload = json.loads(text[start:end + 1])
+            payload = json.loads(salvaged)
         except Exception:  # noqa: BLE001
             return {}
     return payload if isinstance(payload, dict) else {}
+
+
+def _close_json(text: str) -> str:
+    """把被截断的 JSON 补成能解析的样子（去尾巴 + 补括号）。"""
+    body = str(text or "").rstrip()
+    if not body:
+        return ""
+    # 末尾如果是半个字符串/半个键，砍到最后一个完整的逗号或括号
+    depth = 0
+    in_string = False
+    escaped = False
+    cut = 0
+    for index, char in enumerate(body):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        else:
+            if char == '"':
+                in_string = True
+            elif char in "{[(":
+                depth += 1
+                cut = index
+            elif char in "}])":
+                depth -= 1
+                if depth <= 0:
+                    return body[:index + 1]
+                cut = index
+    # 还在字符串里：把引号补上
+    if in_string:
+        body += '"'
+    # 砍掉尾巴上不完整的片段（以逗号或冒号结尾说明后面还有内容）
+    body = body.rstrip()
+    while body and body[-1] in ",:":
+        body = body[:-1].rstrip()
+    # 补齐还没闭合的括号
+    stack: list[str] = []
+    in_string = False
+    escaped = False
+    for char in body:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        else:
+            if char == '"':
+                in_string = True
+            elif char in "{[(":
+                stack.append({"{" : "}", "[": "]", "(": ")"}[char])
+            elif char in "}])" and stack:
+                stack.pop()
+    return body + "".join(reversed(stack))
 
 
 def _members(flow: dict) -> list[dict]:
@@ -252,6 +321,13 @@ def _system_prompt(flow: Optional[dict] = None) -> str:
         "你只输出严格 JSON，不要解释。做不到的部分要如实写进 cannot_do，不要编造能力。"
         "整片要遵守「背景锁定」：全片共享同一个世界与背景元素，只换机位和角色调度。"
         "角色设计要能被 p5 手绘角色卡（clawd 造型）渲染：每个角色给 name/配色/道具/母题载体。"
+        "\n\n拆环节的要求（这一步没做好，后面每一环都会跑空）：\n"
+        "1. 每个环节必须交付**下一环能直接用**的结构化产物，不是一段感想。\n"
+        "2. 环节之间不重复：定过的造型/背景后面不再重定，只说「沿用」。\n"
+        "3. 必须包含一条**分镜环节**（产出逐镜的时间、画面、机位、转场），"
+        "这是渲染器唯一认的输入；没有它出不了片。\n"
+        "4. 环节数 3~6 个最合适。少于 3 个拆得不够，多于 6 个用户要点很多次。\n"
+        "5. 不要写「校验/确认」这类没有产物的环节，除非它真的能指出具体问题。"
     )
 
 
@@ -384,8 +460,10 @@ def run_stage(flow: dict, stage_key: str, *, note: str = "") -> dict:
     )
     if stage_key in _SCHEMAS and str(flow.get("kind") or "") != "image":
         user_prompt += (
-            "\n注意：用户对流程/环节数量有反馈时，在 stages 里给出调整后的中间环节"
-            "（不含「整体编排」和「汇总拼接」，1~8 个）；没有反馈就省略 stages，默认 5 环节。"
+            "\n\n**环节拆分（stages 字段）**：给 3~6 个中间环节（不含「整体编排」和「汇总拼接」）。"
+            "每条的 goal 要写清「交付什么具体产物」，让下一环能直接用。"
+            "其中必须有一条是分镜环节（逐镜给时间/画面/机位/转场）。"
+            "用户对流程有反馈时按反馈调整，否则给默认方案。"
         )
     payload = _llm_json(_system_prompt(flow), user_prompt)
     degraded = not bool(payload)
@@ -453,32 +531,76 @@ def _merge_sync(flow: dict, payload: dict) -> dict:
     return payload
 
 
+#: 通用环节的产物结构。顺序很重要：先认「这一环交付什么」，再谈它叫什么名字。
+#:
+#: 以前只按标题关键词匹配（含「画面」就算分镜），结果「动画渲染」「关键帧绘制」
+#: 都被当成分镜环节产出 rows，而「首尾呼应校验」不匹配任何词、落进兜底
+#: {"这一步的结构化产物字段": ...}，等于交了一堆垃圾给汇总环节。
+_GENERIC_SCHEMAS: tuple[tuple[tuple[str, ...], str, str], ...] = (
+    # (关键词, 交付物说明, JSON 结构)
+    # 「背景锁定」「角色卡」要排在最前：标题常写成「背景锁定与机位表」，
+    # 同时含「机位表」——但这一环真正要交的是可复用的背景与角色，不是分镜。
+    (("角色卡", "角色", "人设", "造型", "配色", "锁定", "背景"),
+     "定下全片复用的角色造型与背景——后面每一镜都要照着它画，不能换",
+     '{"summary": "本环节交付了什么", "data": {"style": "watercolor", '
+     '"palette": ["#1F2550"], "sets": [{"name": "背景", "description": "画什么"}], '
+     '"cast": [{"name": "角色名", "look": {"col": "#D97757"}, "props": ["flower"]}]}}'),
+    (("分镜", "镜头表", "机位表", "storyboard", "逐镜"),
+     "把内容切成镜头，给出每镜的时间/画面/机位——这是渲染器唯一认的分镜格式",
+     '{"summary": "本环节交付了什么", "data": {"rows": [{"t0": 0, "t1": 3, '
+     '"lyric": "歌词或段落名", "set": "背景", "cast": ["角色名"], '
+     '"blocking": "站位", "event": "画面事件", "camera": "镜头", '
+     '"transition": "转场", "fx": "特效"}]}}'),
+    (("时间轴", "节拍", "配乐", "bpm", "BPM", "歌词对齐", "卡点"),
+     "给出时间轴与节拍——渲染器按它把画面和音乐对齐",
+     '{"summary": "本环节交付了什么", "data": {"bpm": 154, "beats_per_line": 8, '
+     '"duration": 24.0, "timeline": [{"t0": 0, "t1": 3, "lyric": "歌词", '
+     '"beats": 8, "fx": [{"beat": 4, "kind": "tv_swap", "params": {}}]}]}}'),
+    (("关键帧", "绘制", "画面稿", "概念图"),
+     "给出每个镜头要画成什么样（文字描述 + 关键姿态），供渲染环节照着做",
+     '{"summary": "本环节交付了什么", "data": {"keyframes": [{"shot": 1, "t": 0, '
+     '"description": "这一帧画什么", "poses": "角色姿态", "props": "道具位置"}]}}'),
+    (("动画", "转场", "运镜", "动效", "调度", "动作"),
+     "说明每个镜头怎么动（动作/运镜/转场），渲染器按它生成运动",
+     '{"summary": "本环节交付了什么", "data": {"motion": [{"shot": 1, '
+     '"camera": "推/拉/摇/移", "action": "角色做什么", "transition": "怎么切"}]}}'),
+    (("校验", "检查", "确认", "呼应", "一致性"),
+     "核对前面各环节是否自洽（首尾是否呼应、母题是否贯穿），发现问题直接指出",
+     '{"summary": "校验结论（通过的点和有问题的点）", "data": {"passed": true, '
+     '"checks": [{"item": "首尾呼应", "ok": true, "detail": "说明"}]}}'),
+)
+
+
+def _generic_schema(title: str, goal: str) -> tuple[str, str]:
+    """按环节「要交付什么」选产物结构，返回 (JSON 结构, 定位说明)。
+
+    先看标题（更可信），再看目标；都没命中就交一份结构化说明，
+    **不要**塞一个「按环节目标自定」的空壳——那会让汇总环节拿不到任何能用的东西。
+    """
+    for field in (title, goal):
+        text = str(field or "")
+        for words, kind, schema in _GENERIC_SCHEMAS:
+            if any(word in text for word in words):
+                return schema, kind
+    return ('{"summary": "本环节交付了什么（发给用户审核，2~3 句）", '
+            '"data": {"points": ["这一环确定下来的要点"], '
+            '"handoff": "下一环要接着做什么"}}',
+            "把这一环定下来的结论写清楚，供后面环节接着做")
+
+
 def _run_generic(flow: dict, index: int, note: str) -> dict:
     """自定义环节：没有专用 schema 时，用环节标题/目标 + 前序产物做通用执行。"""
     stages = flow.get("stages") or []
     stage = stages[index] if index < len(stages) else {}
     title = str(stage.get("title") or "")
     goal = str(stage.get("goal") or "")
-    blob = title + goal
-    if any(word in blob for word in ("分镜", "镜头", "画面")):
-        schema = ('{"summary": "本环节交付了什么", "data": {"rows": [{"t0": 0, "t1": 3, '
-                  '"lyric": "歌词或段落名", "set": "背景", "cast": ["角色名"], '
-                  '"blocking": "站位", "event": "画面事件", "camera": "镜头", '
-                  '"transition": "转场", "fx": "特效"}]}}')
-    elif any(word in blob for word in ("时间轴", "节拍", "歌词", "配乐", "BPM", "bpm")):
-        schema = ('{"summary": "本环节交付了什么", "data": {"bpm": 154, "beats_per_line": 8, '
-                  '"duration": 24.0, "timeline": [{"t0": 0, "t1": 3, "lyric": "歌词", '
-                  '"beats": 8, "fx": [{"beat": 4, "kind": "tv_swap", "params": {}}]}]}}')
-    elif any(word in blob for word in ("角色", "场景", "风格", "设计", "配色", "造型")):
-        schema = ('{"summary": "本环节交付了什么", "data": {"style": "watercolor", '
-                  '"palette": ["#1F2550"], "sets": [{"name": "背景", "description": "画什么"}], '
-                  '"cast": [{"name": "角色名", "look": {"col": "#D97757"}, "props": ["flower"]}]}}')
-    else:
-        schema = ('{"summary": "本环节交付了什么（发给用户审核，2~3 句）", '
-                  '"data": {"这一步的结构化产物字段": "按环节目标自定"}}')
+    schema, kind = _generic_schema(title, goal)
     user_prompt = (
         f"{_task_context(flow, str(stage.get('key') or ''), note)}\n\n"
-        f"请完成「{title}」这个环节：{goal}\n\n只输出 JSON：{schema}"
+        f"请完成「{title}」这个环节：{goal}\n\n"
+        f"这一环在整条流水线里的定位：{kind}\n"
+        f"**只输出这个环节真正能交付的东西**，不要写别的环节的活。\n\n"
+        f"只输出 JSON：{schema}"
     )
     payload = _llm_json(_system_prompt(flow), user_prompt)
     degraded = not bool(payload)

@@ -331,6 +331,28 @@ def start(flow: dict, *, note: str = "") -> dict:
     return _invoke(flow, input_state=_state_from(flow, note=note))
 
 
+def advance(flow_id: str) -> dict:
+    """首环节跑完之后，把中间环节继续跑下去（跑到最后一环停下等确认）。
+
+    图在第一个 ``interrupt`` 就返回了，不会自己往下走；而中间环节是「自动放行」
+    的设计——用户只在最后一个环节（汇总拼接）确认一次。所以起完流程要主动推一把，
+    否则面板上永远显示「1/7 进行中」。
+
+    内部就是复用 ``_advance_next``：它会一路跑到出现待审核环节为止。
+    """
+    from services.workflow import manager as manager_mod
+
+    flow = manager_mod.get(flow_id)
+    if not flow:
+        return {"ok": False, "error": "工作流不存在"}
+    try:
+        _advance_next(flow)
+        return {"ok": True}
+    except Exception as exc:  # noqa: BLE001 - 推进失败要让调用方知道，但不致命
+        logger.exception("工作流推进失败：%s", flow_id)
+        return {"ok": False, "error": str(exc)}
+
+
 def resume(flow: dict, *, decision: str, note: str = "", jump_to: str = "") -> dict:
     """从审核点恢复：通过 / 驳回 / 跳回某环节。"""
     from langgraph.types import Command

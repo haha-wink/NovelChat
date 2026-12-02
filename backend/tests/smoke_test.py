@@ -3771,6 +3771,50 @@ def workflow_checks() -> None:
     check("删除：批量删后库里没有残留",
           all(db.get_work_flow(i) is None for i in _bulk_ids))
 
+    # ---- 环节表重建后图必须重建（否则流程卡在 1/N 不动） ----
+    # 首环节会让 LLM 建议环节拆分，key 从 design/storyboard/sync 变成 step1..N。
+    # 图是按旧 key 建的，不重建就找不到节点，节点用新 key 查库查不到直接 failed。
+    check("工作流：环节表重建后重置图",
+          "_reset_graph" in inspect.getsource(manager._run_stage_sync))
+    check("工作流：_reset_graph 会丢图并清检查点",
+          "drop_graph" in inspect.getsource(manager._reset_graph)
+          and "forget" in inspect.getsource(manager._reset_graph))
+    check("工作流：起流程后会自动推进中间环节",
+          "advance" in inspect.getsource(manager.start)
+          and callable(getattr(graph_mod, "advance", None)))
+
+    # ---- 被截断的 JSON 要能救回来（7 环节分镜 3200 token 不够） ----
+    _salvage = wf_executor._parse_json(
+        '{"summary":"被截断","data":{"keyframes":[{"seg":"开场","t":0},{"seg":"中段"')
+    check("工作流：截断的 JSON 能补全解析", bool(_salvage), str(_salvage)[:80])
+    check("工作流：截断后仍拿到 summary",
+          _salvage.get("summary") == "被截断", str(_salvage)[:60])
+    check("工作流：截断在字符串里也能补",
+          bool(wf_executor._parse_json('{"a":[1,2],"b":"半句')))
+    check("工作流：JSON 解析的 max_tokens 已提高",
+          "max_tokens: int = 6000" in inspect.getsource(wf_executor._llm_json))
+
+    # ---- 通用环节的产物结构要按「这一环交付什么」选 ----
+    # 以前只按标题关键词匹配，含「画面」就算分镜：「动画渲染」「关键帧绘制」都
+    # 产出了 rows，「首尾呼应校验」不匹配任何词、落进兜底空壳。
+    _gs = wf_executor._generic_schema
+    check("拆解：角色/背景环节产出设计稿字段",
+          "style" in _gs("角色卡与配色确认", "")[0], _gs("角色卡与配色确认", "")[0][:60])
+    check("拆解：标题含「机位表」但主体是背景锁定时，仍产出设计稿",
+          "sets" in _gs("背景锁定与机位表", "")[0])
+    check("拆解：分镜环节产出 rows",
+          "rows" in _gs("分镜与母题轨迹", "")[0])
+    check("拆解：关键帧环节产出 keyframes",
+          "keyframes" in _gs("关键帧绘制", "")[0])
+    check("拆解：动画环节产出 motion",
+          "motion" in _gs("动画与花瓣调度", "")[0])
+    check("拆解：校验环节产出 checks",
+          "checks" in _gs("首尾呼应校验", "")[0])
+    check("拆解：认不出的环节不再交空壳字段",
+          "这一步的结构化产物字段" not in _gs("完全没见过的环节", "")[0])
+    check("拆解：outline 提示词要求必须含分镜环节",
+          "必须包含一条**分镜环节**" in inspect.getsource(wf_executor._system_prompt))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

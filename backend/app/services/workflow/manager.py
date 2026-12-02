@@ -369,6 +369,16 @@ def start(
     except Exception:  # noqa: BLE001 - 图跑不起来就退回旧路径，别让用户没法开工
         logger.exception("工作流图启动失败，退回直接执行首环节：%s", flow_id)
         _run_and_save(flow_id, "outline")
+
+    # 首环节（整体编排）跑完会自动放行，但图在 interrupt 处就返回了，
+    # 不会自己往下走。这里补一刀：把中间环节继续跑下去，跑到最后一个环节
+    # （汇总拼接）停下等用户确认。不补的话用户看到的就是「1/7 进行中」不动。
+    try:
+        from services.workflow import graph as graph_mod
+
+        graph_mod.advance(flow_id)
+    except Exception:  # noqa: BLE001 - 推进失败不能把已经起好的流程弄坏
+        logger.exception("工作流首环节后推进失败：%s", flow_id)
     return get(flow_id) or flow
 
 
@@ -434,6 +444,10 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=0,
                                 status="awaiting_review")
+            # 环节表换了（design/storyboard/sync → step1..stepN），图必须跟着重建：
+            # 不重建的话，条件边会按旧 key 去找节点，找到的节点用新 key 查库查不到，
+            # 直接判 failed，流程就永远卡在「1/7 进行中」不动。
+            _reset_graph(flow_id)
             logger.info("工作流 %s：首环节建议 %d 个环节", flow_id, len(rebuilt))
             return
     # 汇总环节产出的是渲染任务：流程仍是"等人工确认成片"，任务进度由任务栏负责
@@ -445,6 +459,23 @@ def _run_and_save(flow_id: str, stage_key: str, *, note: str = "") -> None:
 # ---------------------------------------------------------------------------
 # 图（LangGraph）用的状态标记：环节执行与审核决定分开落库
 # ---------------------------------------------------------------------------
+def _reset_graph(flow_id: str) -> None:
+    """环节表重建后重置图：丢掉缓存的图 + 清掉旧 key 的检查点。
+
+    为什么检查点也要清：旧图是按 design/storyboard/sync 建的，checkpoint 里
+    记着「下一步去 stage_1」这种游标。环节表换成 step1..stepN 之后，这个游标
+    指向的节点用新 key 查不到环节，节点会直接返回 failed，流程卡死在原地。
+    清干净重新起，才走的是新表。
+    """
+    try:
+        from services.workflow import graph as graph_mod
+
+        graph_mod.drop_graph(flow_id)
+        graph_mod.forget(flow_id)
+    except Exception:  # noqa: BLE001 - 重置失败不该挡住环节执行
+        logger.exception("工作流：重置图失败 %s", flow_id)
+
+
 def _run_stage_sync(flow_id: str, stage_key: str, *, note: str = "") -> None:
     """图节点用：跑环节并落库。
 
@@ -500,6 +531,10 @@ def _run_stage_sync(flow_id: str, stage_key: str, *, note: str = "") -> None:
             rebuilt = [stage] + stage_defs.build_plan(plan)[1:-1] + [stage_defs.build_plan(plan)[-1]]
             db.update_work_flow(flow_id, stages=rebuilt, current=0,
                                 status="awaiting_review")
+            # 环节表换了，图必须跟着重建（这是图节点实际走的路径，最要紧的一处）：
+            # 不重建的话条件边按旧 key 找节点，节点用新 key 查库查不到直接 failed，
+            # 用户看到的就是「1/7 进行中」永远不动。
+            _reset_graph(flow_id)
             return
     db.update_work_flow(flow_id, stages=stages, current=index,
                         status="awaiting_review")
