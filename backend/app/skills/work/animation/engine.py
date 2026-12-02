@@ -1793,6 +1793,107 @@ def rerender(job_id: str, quality: str = "fast") -> dict:
     return {"ok": True, "job": job_status(job_id)}
 
 
+def sweep_assets(keep_hours: float = 24.0) -> dict:
+    """清掉没人引用的上传素材（音频 / 歌词 / 分镜图）。
+
+    素材存在 ``<data>/animation/assets/``，任务只是**引用**它；删任务时
+    删的是任务目录，素材一直留着。用户反复上传同一首歌就会越堆越多
+    （实测同一首 4.7MB 的歌被传 12 次 = 56MB）。
+
+    ``keep_hours`` 内的不删：可能正等着下一个任务用。
+    """
+    from core import database as db
+
+    assets_dir = jobs_dir() / "assets"
+    if not assets_dir.is_dir():
+        return {"ok": True, "removed": 0, "freed_mb": 0.0}
+
+    # 收集还在被引用的文件名：任务状态 + 工作流资产
+    referenced: set[str] = set()
+    for _job_id, _stamp, folder in _job_folders():
+        try:
+            data = json.loads((folder / "status.json").read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            continue
+        for key in ("audio", "lyrics_file"):
+            value = str(data.get(key) or "").strip()
+            if value:
+                referenced.add(Path(value).name)
+        for item in data.get("images") or []:
+            text = str(item or "").strip()
+            if text:
+                referenced.add(Path(text).name)
+    try:
+        for flow in db.list_work_flows(limit=200) or []:
+            for item in flow.get("assets") or []:
+                text = str((item or {}).get("path") or "").strip()
+                if text:
+                    referenced.add(Path(text).name)
+    except Exception:  # noqa: BLE001 - 库查不到就只按时间清
+        logger.exception("清扫素材：读取工作流引用失败")
+
+    now = time.time()
+    removed = 0
+    freed = 0
+    for item in assets_dir.iterdir():
+        if not item.is_file():
+            continue
+        if item.name in referenced:
+            continue
+        try:
+            if (now - item.stat().st_mtime) < keep_hours * 3600:
+                continue        # 刚上传的留着
+            freed += item.stat().st_size
+            item.unlink()
+            removed += 1
+        except Exception:  # noqa: BLE001
+            logger.exception("清扫素材失败：%s", item)
+    if removed:
+        logger.info("清扫素材：%d 个，释放 %.1f MB", removed, freed / 1024 / 1024)
+    return {"ok": True, "removed": removed,
+            "freed_mb": round(freed / 1024 / 1024, 1)}
+
+
+def sweep_workspace() -> dict:
+    """清掉共用工作区 ``_preview/out/`` 里的残留。
+
+    那里放的是出图/预览的**临时产物**：每次出图一个 ``img_*`` 目录（约 4MB），
+    以前渲染完只把成品拷到 ``data/images``，源目录从不删——40 次就堆了 160MB。
+    用户看到的就是「全局占用只涨不降，删任务也没用」。
+
+    ``out/preview`` 是预览渲染自己的输出目录（每次渲染前会 rmtree 重建），
+    一并清掉没有副作用。
+    """
+    from services.workflow.preview_render import _workspace
+
+    removed: list[str] = []
+    freed = 0
+    try:
+        out_dir = _workspace() / "out"
+    except Exception:  # noqa: BLE001
+        logger.exception("清扫工作区失败：取不到工作区路径")
+        return {"ok": False, "removed": 0, "freed_mb": 0.0}
+    if not out_dir.is_dir():
+        return {"ok": True, "removed": 0, "freed_mb": 0.0}
+    for item in out_dir.iterdir():
+        try:
+            if item.is_dir():
+                size = _folder_bytes(item)
+                shutil.rmtree(item, ignore_errors=True)
+            else:
+                size = item.stat().st_size
+                item.unlink()
+            if not item.exists():
+                removed.append(item.name)
+                freed += size
+        except Exception:  # noqa: BLE001 - 单个清不掉不影响其它
+            logger.exception("清扫工作区残留失败：%s", item)
+    if removed:
+        logger.info("清扫工作区：%d 项，释放 %.1f MB", len(removed), freed / 1024 / 1024)
+    return {"ok": True, "removed": len(removed),
+            "freed_mb": round(freed / 1024 / 1024, 1)}
+
+
 def cleanup(keep: int = 10, max_mb: int = 2000, stale_hours: float = 6.0) -> dict:
     """清理老任务：只留最近 keep 个，且总量不超过 max_mb。
 

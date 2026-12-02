@@ -4064,6 +4064,24 @@ def workflow_checks() -> None:
     _cost = (_time.time() - _t0) / 5 * 1000
     check("空间：stats 够快（<50ms/次）", _cost < 50, f"{_cost:.0f} ms")
 
+    # ---- 泄漏清理：临时产物 / 重复素材 ----
+    check("清理：有工作区清扫", callable(getattr(animation_engine, "sweep_workspace", None)))
+    check("清理：有孤儿素材清扫", callable(getattr(animation_engine, "sweep_assets", None)))
+
+    # 出图后必须删掉 _preview/out 下的临时目录（每次 4MB，以前从不清）
+    _img_src = _Path2("backend/app/skills/work/image_gen/engine.py").read_text(encoding="utf-8")
+    check("清理：出图后删临时目录",
+          "shutil.rmtree(staging" in _img_src, _img_src[:80])
+    check("清理：临时目录变量叫 staging",
+          "staging = workspace" in _img_src)
+
+    # 素材按内容哈希命名：同一首歌重复上传只存一份
+    _sys_src = _Path2("backend/app/api/v1/endpoints/system.py").read_text(encoding="utf-8")
+    check("清理：素材按内容哈希命名（去重）",
+          "hashlib.sha1(raw)" in _sys_src, _sys_src[:80])
+    check("清理：同内容素材直接复用",
+          "素材已存在（同内容）" in _sys_src)
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

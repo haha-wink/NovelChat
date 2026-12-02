@@ -436,7 +436,8 @@ def render_image(
         return {"ok": False, "path": "", "error": f"渲染失败：{detail}"}
 
     # 渲染器把帧写到 out/<name>/ 下，找第一张 png
-    produced = sorted((workspace / "out" / out_name).glob("*.png"))
+    staging = workspace / "out" / out_name
+    produced = sorted(staging.glob("*.png"))
     if not produced:
         return {"ok": False, "path": "", "error": "渲染完成但没有产出图片"}
 
@@ -445,6 +446,11 @@ def render_image(
         shutil.copy2(produced[0], target)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "path": "", "error": f"图片落盘失败：{exc}"}
+    finally:
+        # 临时目录必须删：它落在**共用工作区** _preview/out/ 下，
+        # 每次出图留一个 4MB 的 img_* 目录，40 次就是 160MB，
+        # 而且永远不会有人来清（用户看到的「全局占用只涨不降」）。
+        shutil.rmtree(staging, ignore_errors=True)
     return {"ok": True, "path": str(target), "error": ""}
 
 

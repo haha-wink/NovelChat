@@ -2,6 +2,7 @@
 
 import functools
 import re
+import hashlib
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -299,8 +300,15 @@ async def animation_upload_asset(file: UploadFile = File(...), kind: str = Form(
     if len(raw) > limit:
         raise HTTPException(status_code=413, detail=f"文件太大（上限 {limit // 1024 // 1024}MB）")
 
-    target = _assets_dir() / f"{kind}_{uuid.uuid4().hex[:12]}{suffix}"
-    target.write_bytes(raw)
+    # 按**内容哈希**命名，同一首歌重复上传只存一份。
+    # 以前用 uuid 每次都给新名字，实测同一首 4.7MB 的歌被传了 12 次 = 56MB，
+    # 而且这些素材删任务时不会被清（任务只是引用，删的是任务目录）。
+    digest = hashlib.sha1(raw).hexdigest()[:12]
+    target = _assets_dir() / f"{kind}_{digest}{suffix}"
+    if target.exists() and target.stat().st_size == len(raw):
+        logger.info("素材已存在（同内容），直接复用：%s", target.name)
+    else:
+        target.write_bytes(raw)
 
     payload = {
         "ok": True,
