@@ -1,0 +1,1682 @@
+[
+ {
+  "query": "我让C组其他人撤离那里，…战斗的时候发生了什么",
+  "gold_id": "mem_82512d614e7b48d8",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "刚才那下子他差点脑震荡，…战斗的时候发生了什么",
+  "gold_id": "mem_1391841483374538",
+  "character_id": "char_8d8bfcf1c98441d0",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "没之井，谁不想进来看看？…战斗的时候发生了什么",
+  "gold_id": "mem_75ea2ebb4cd44a84",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热每说一句，犬山贺脸上…战斗的时候发生了什么",
+  "gold_id": "mem_fcbd372bf82d4241",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "但是气质不是那么容易改的…战斗的时候发生了什么",
+  "gold_id": "mem_8528a441e82c4ba7",
+  "character_id": "char_31bc60e80c474e18",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "雍容惬意。大生意就该这么…战斗的时候发生了什么",
+  "gold_id": "mem_6548fb40f3634f36",
+  "character_id": "char_3ab9971d9a1841ca",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "米宽的普利斯通车胎，”施…战斗的时候发生了什么",
+  "gold_id": "mem_8f79677569eb4dbe",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "nLouboutin的黑…战斗的时候发生了什么",
+  "gold_id": "mem_2a8a8068ec804f68",
+  "character_id": "char_d5529ee0f7ea48dd",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "你应该叫我师姐。”“恺撒…离别的时候发生了什么",
+  "gold_id": "mem_af7531389e1b41f4",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "街上下着雨，好几天没有看…战斗的时候发生了什么",
+  "gold_id": "mem_3be81a05f1c44d2f",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "地震时电梯里的人怎么应对的？",
+  "gold_id": "mem_44418ba4facf4493",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个女孩临死前说了什么？",
+  "gold_id": "mem_4b3633d32c5d40b1",
+  "character_id": "char_673676b7767a46e6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他打电话时在追捕谁？",
+  "gold_id": "mem_5d00aa64c03f4805",
+  "character_id": "char_93f8e7f5c1654106",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "她为什么那么在乎哥哥？",
+  "gold_id": "mem_169e912d3b1e46ae",
+  "character_id": "char_07650101a0c44f79",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他在家被谁唠叨了？",
+  "gold_id": "mem_e7f8867cbe204a6c",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他和女生一起走时聊了什么？",
+  "gold_id": "mem_ff4bfebc16384597",
+  "character_id": "char_f18a52ba21974270",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "那个军官怎么证明自己身份的？",
+  "gold_id": "mem_e2687199db994eeb",
+  "character_id": "char_bb1f7f65f44c470a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "水下那两人最后怎么样了？",
+  "gold_id": "mem_99a8f5c91e324a3d",
+  "character_id": "char_37f17b4fa3b543e3",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "小女孩为什么被关禁闭？",
+  "gold_id": "mem_12505d5c8ede4167",
+  "character_id": "char_2785eb61cda9496f",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "车外那些影子是什么东西？",
+  "gold_id": "mem_478a466687e945e4",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "心区域，一路上经过了好几…战斗的时候发生了什么",
+  "gold_id": "mem_3476a82197264851",
+  "character_id": "char_f966b499bd594c6d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "青铜的山。“天呐，我真想…战斗的时候发生了什么",
+  "gold_id": "mem_8fadb67499204740",
+  "character_id": "char_42825e2e7ba44fb9",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "心自己已经死了，否则没有…战斗的时候发生了什么",
+  "gold_id": "mem_2f6eba81b3454465",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "感冒发烧，是不是出现了幻…战斗的时候发生了什么",
+  "gold_id": "mem_92c89b3ef0ee45fa",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "是顶级酒店的不俗之处。婶…告白的时候发生了什么",
+  "gold_id": "mem_b55262a9122140e1",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "青铜的山。“天呐，我真想…战斗的时候发生了什么",
+  "gold_id": "mem_52d73a1db2bf4bb4",
+  "character_id": "char_37f17b4fa3b543e3",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "提起兴趣。沉默了片刻，楚…战斗的时候发生了什么",
+  "gold_id": "mem_def84826b3e64339",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "刚才那下子他差点脑震荡，…战斗的时候发生了什么",
+  "gold_id": "mem_b3714b6fa5394b2b",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "即便恺撒小组幸运地躲过了…战斗的时候发生了什么",
+  "gold_id": "mem_6362b83cd5fb4e48",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "”帕西看了一眼腕表，“现…战斗的时候发生了什么",
+  "gold_id": "mem_4f89e99e4256467a",
+  "character_id": "char_e000e48900bc450a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "她为什么把鞋脱了？",
+  "gold_id": "mem_5a61fa2c4a754976",
+  "character_id": "char_a26f50e2be0149a7",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "谁在追他们？",
+  "gold_id": "mem_bc602cc27dae4ddc",
+  "character_id": "char_f966b499bd594c6d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那两个女的是谁？",
+  "gold_id": "mem_d8ad8dfeae7e4c24",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他认出对方是谁了吗？",
+  "gold_id": "mem_ef73d07ef4d44151",
+  "character_id": "char_59ceacfdd5ae4704",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "穿黑西装的人想干什么？",
+  "gold_id": "mem_50603f2c56454f10",
+  "character_id": "char_d2b32026d61a4840",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "楚子航为什么傻眼了？",
+  "gold_id": "mem_b29bed6ee1d04de2",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "安全系统怎么被关掉的？",
+  "gold_id": "mem_f38cef626e6b4211",
+  "character_id": "char_a26f50e2be0149a7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他为什么在抽烟？",
+  "gold_id": "mem_0b06f49993c1459e",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "特警在介绍什么？",
+  "gold_id": "mem_b6af9c1e4b4440fc",
+  "character_id": "char_aa2c0fc9c1f040ff",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们打算怎么逃走？",
+  "gold_id": "mem_5082adc4de394118",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "争执",
+  "source": "semantic"
+ },
+ {
+  "query": "出现了，纵向切入岩浆的长…战斗的时候发生了什么",
+  "gold_id": "mem_8f0ccbc653b04410",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "宝马750i还是一辆奔驰…离别的时候发生了什么",
+  "gold_id": "mem_ef84183ec2c54dde",
+  "character_id": "char_f18a52ba21974270",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "人散。教室里只剩下他一个…战斗的时候发生了什么",
+  "gold_id": "mem_7e05387cf62b424c",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "罗斯特冷冷地说，“其实相…战斗的时候发生了什么",
+  "gold_id": "mem_292a28c225d24ae3",
+  "character_id": "char_e000e48900bc450a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "两柄沙漠之鹰略微挡住了麻…战斗的时候发生了什么",
+  "gold_id": "mem_63c3af4db0854180",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "置在左臂上，刀尖略略下垂…战斗的时候发生了什么",
+  "gold_id": "mem_a95fffd43a2440bf",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "什么还要伸出手来?”EV…战斗的时候发生了什么",
+  "gold_id": "mem_19e65f8c1b2b42f2",
+  "character_id": "char_a26f50e2be0149a7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "nLouboutin的黑…战斗的时候发生了什么",
+  "gold_id": "mem_f9345f20e7ce49fb",
+  "character_id": "char_e068b9a29c5f4497",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "些血统不稳定的孩子，诱惑…战斗的时候发生了什么",
+  "gold_id": "mem_e81b4e1018ad4e98",
+  "character_id": "char_8a0c8cd008534077",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "加图索家在说不。”“下潜…战斗的时候发生了什么",
+  "gold_id": "mem_38e18905a0d146cf",
+  "character_id": "char_3ab9971d9a1841ca",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个房间角落里躺着的人穿的是什么衣服？",
+  "gold_id": "mem_fbdec328ba64455f",
+  "character_id": "char_d5ff9bb0c73d45d1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "苏恩曦怎么知道来的是酒德麻衣？",
+  "gold_id": "mem_394d3612511148e6",
+  "character_id": "char_31bc60e80c474e18",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "楚子航觉得他妈会不会再生一个孩子？",
+  "gold_id": "mem_3e9251a3c5124208",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "特警队长在飞机上给大家介绍什么地方？",
+  "gold_id": "mem_5f4709436c0040da",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "樱井小暮穿最隆重的和服是什么样子？",
+  "gold_id": "mem_b499a215d54b4b9a",
+  "character_id": "char_673676b7767a46e6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们为什么在火场里不敢开枪？",
+  "gold_id": "mem_5949d868d87a4ea4",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非跟陈雯雯单独相处时心里什么感觉？",
+  "gold_id": "mem_393cfabc336d451e",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "船上那个婴儿哭的时候谁去照顾？",
+  "gold_id": "mem_de66a00bdab0489d",
+  "character_id": "char_b91ea33dc6b342da",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "警车追他们的时候路明非什么反应？",
+  "gold_id": "mem_96ac95f0b6784e3d",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "曼施坦因为什么要赶紧把原油卖掉？",
+  "gold_id": "mem_a82e8db56f2b4125",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "曼施坦因教授为什么突然认输？",
+  "gold_id": "mem_bca7dfc2e33f4857",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "麻衣打电话时对方在干什么？",
+  "gold_id": "mem_a460dbad527441d0",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非和陈雯雯独处时在想啥？",
+  "gold_id": "mem_db148365a19b4220",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "学院研究的唯一对象是什么？",
+  "gold_id": "mem_0f7e8061bbb9422b",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非在战场上瞎想什么？",
+  "gold_id": "mem_effdca58c8324624",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那怪物张嘴是为了干啥？",
+  "gold_id": "mem_f819c3692bd94d75",
+  "character_id": "char_37f17b4fa3b543e3",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热打算靠谁去日本办事？",
+  "gold_id": "mem_c92a7ad441f44d4f",
+  "character_id": "char_e068b9a29c5f4497",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "帖子里大家在热议什么事？",
+  "gold_id": "mem_38f0a28a73d54771",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "老人让源稚生去接待谁？",
+  "gold_id": "mem_182c7358b9ea4149",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "北京地震和学院的事有关吗？",
+  "gold_id": "mem_ea936a791a3f43a7",
+  "character_id": "char_8d8bfcf1c98441d0",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "轮机长为什么背叛了大家？",
+  "gold_id": "mem_66a744ed85e24b2b",
+  "character_id": "char_1a5cfc8f93e14dcc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他在走廊里为什么越跑越害怕？",
+  "gold_id": "mem_6f10e10012de4811",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "放映员做了什么让路明非很生气？",
+  "gold_id": "mem_65839a2647ea4cce",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "叶胜为什么用刀卡住齿轮？",
+  "gold_id": "mem_865239a20e5245b3",
+  "character_id": "char_42825e2e7ba44fb9",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "邦达列夫下电梯后遇到了谁？",
+  "gold_id": "mem_ad963bb1f98d45b0",
+  "character_id": "char_bb1f7f65f44c470a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非为什么蹲在洗手间哭？",
+  "gold_id": "mem_6de1eeb545324023",
+  "character_id": "char_c241ff86e3dd4ae1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "苏恩曦和酒德麻衣担心老板什么？",
+  "gold_id": "mem_a61ba8268d76485c",
+  "character_id": "char_31bc60e80c474e18",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个女孩在小吃店做什么奇怪的事？",
+  "gold_id": "mem_0b9d2c105c5f4337",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "凯撒闭着眼在干什么？",
+  "gold_id": "mem_b5644d5317004da4",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非的作文被老师怎么批评了？",
+  "gold_id": "mem_812bbd330b81424b",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "曼斯怎么看待那女人对女儿的态度？",
+  "gold_id": "mem_ff768c96fc0a489b",
+  "character_id": "char_b91ea33dc6b342da",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "曼斯临死前跟校长说了什么？",
+  "gold_id": "mem_64774a42da894c6d",
+  "character_id": "char_f5a57fe54b754260",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非为什么讨厌自己？",
+  "gold_id": "mem_48c53f0dada946e6",
+  "character_id": "char_673676b7767a46e6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热为什么说犬山贺像三岛由纪夫？",
+  "gold_id": "mem_e7c8058911ce46a6",
+  "character_id": "char_f966b499bd594c6d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "麻衣为什么闯进别人房间？",
+  "gold_id": "mem_92307bdd6bbd4352",
+  "character_id": "char_59ceacfdd5ae4704",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "桌上那些刀剑是从哪来的？",
+  "gold_id": "mem_fe1717917999422b",
+  "character_id": "char_4136f43a9fdf4c1d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热怎么解释中二病？",
+  "gold_id": "mem_a444c63116d54c07",
+  "character_id": "char_280777dd9daf4384",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "真手指上的戒指是谁送的？",
+  "gold_id": "mem_09d4bbd79cf14868",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "樱井明为什么突然换话题？",
+  "gold_id": "mem_01f66bc06478440d",
+  "character_id": "char_93f8e7f5c1654106",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非对陈雯雯有什么想法？",
+  "gold_id": "mem_91520f397cf84d3c",
+  "character_id": "char_8d8bfcf1c98441d0",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "开会时谁没到场，老大怎么问的？",
+  "gold_id": "mem_5092bb903eab47af",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他风衣里子画的是什么图案？",
+  "gold_id": "mem_d0de0512ee5e438d",
+  "character_id": "char_93f8e7f5c1654106",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他为什么砍掉老爹的手指？",
+  "gold_id": "mem_f1221b296a0543c0",
+  "character_id": "char_e693388a26b14396",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "她们俩怎么议论老板的？",
+  "gold_id": "mem_6e8beade02c243d3",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "副校长提议怎么应付审判？",
+  "gold_id": "mem_a40f9328f2dd44e0",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那晚油价暴涨让他亏了多少？",
+  "gold_id": "mem_f7de2c099aa749b7",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "师兄为什么想让路明非接班？",
+  "gold_id": "mem_01e74fd5fe754da7",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他出国前怎么交代照顾妈妈的？",
+  "gold_id": "mem_83ae0acbaa5e4807",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "零号最后用嘴型说了什么？",
+  "gold_id": "mem_b9acdf0b37d54b81",
+  "character_id": "char_2785eb61cda9496f",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "博士他们在门外看那女孩做什么？",
+  "gold_id": "mem_748ef2915a8a4996",
+  "character_id": "char_81f271764f564fd2",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他为什么说那女孩像空气一样？",
+  "gold_id": "mem_b7945eb06aae4555",
+  "character_id": "char_4136f43a9fdf4c1d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "教授发现系统出问题后做了什么？",
+  "gold_id": "mem_e2fd78a3ffec4855",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "楚子航为什么不想忘记那个人？",
+  "gold_id": "mem_3b7a3860bddb4b8e",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "两人对决时谁的速度更快？",
+  "gold_id": "mem_aa48d7ade8ce4959",
+  "character_id": "char_280777dd9daf4384",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "施耐德怎么解释自己做的事？",
+  "gold_id": "mem_94e1efcce596479b",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "樱井明为什么突然换了话题？",
+  "gold_id": "mem_5ecdeeda1b9242fd",
+  "character_id": "char_ff03424564cb492f",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热在电话里为什么吃惊？",
+  "gold_id": "mem_a3ebd4fbca114270",
+  "character_id": "char_c35c5b29ac79470b",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "安德鲁提醒手下注意什么？",
+  "gold_id": "mem_5736b0d051874710",
+  "character_id": "char_e000e48900bc450a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "零号给雷娜塔念了什么内容？",
+  "gold_id": "mem_4769b0ad8c334089",
+  "character_id": "char_81f271764f564fd2",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热怎么知道那些秘密的？",
+  "gold_id": "mem_be641d914d7e4784",
+  "character_id": "char_e693388a26b14396",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他最后是怎么让那些董事闭嘴的？",
+  "gold_id": "mem_9ae1c1540bce4e35",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个被绑起来的女孩离开时看到了什么？",
+  "gold_id": "mem_91b1c62c18db4cf3",
+  "character_id": "char_d5ff9bb0c73d45d1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "凯撒是怎么进入那个高级会所的？",
+  "gold_id": "mem_dac3eb2220e74cf4",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "船长为什么不肯让大家下船？",
+  "gold_id": "mem_b6257fc7ae71495e",
+  "character_id": "char_076240136c24435e",
+  "kind": "excerpt",
+  "scene": "雨夜",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非在战场上瞎想些什么？",
+  "gold_id": "mem_8526712e2afb45d0",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那些怪物为什么突然不攻击他们了？",
+  "gold_id": "mem_08c9c1fbaca34d14",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "女孩为什么觉得哥哥打游戏不认真？",
+  "gold_id": "mem_e9a3eb0d78704496",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非在冰面上看到了什么怪事？",
+  "gold_id": "mem_fc6c612c96334aed",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "地震时那个居委会大妈做了什么？",
+  "gold_id": "mem_7dd5506bfd4a4fa7",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "芬格尔给路明非解释了什么考试？",
+  "gold_id": "mem_a26a2e7ffe85467c",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他当时怎么跟亚纪说的？",
+  "gold_id": "mem_d8573baf9a284564",
+  "character_id": "char_b91ea33dc6b342da",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那首曲子听起来像什么？",
+  "gold_id": "mem_ace0025e1f794448",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "楚子航在夜总会里叫什么名字？",
+  "gold_id": "mem_0411388669804e8b",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "酒馆",
+  "source": "semantic"
+ },
+ {
+  "query": "校长的出生地在哪？",
+  "gold_id": "mem_28751849a8da4200",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们打算攻进哪栋楼？",
+  "gold_id": "mem_4470645c112a4381",
+  "character_id": "char_365f7b0ddb834d84",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "叶胜用什么卡住了齿轮？",
+  "gold_id": "mem_4fe3fb5ab1d34691",
+  "character_id": "char_076240136c24435e",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们查到那辆车属于谁？",
+  "gold_id": "mem_e857187a941840d2",
+  "character_id": "char_365f7b0ddb834d84",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "零号最后对她说了什么？",
+  "gold_id": "mem_0f77f569116441d6",
+  "character_id": "char_bb1f7f65f44c470a",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "副校长说自己多大？",
+  "gold_id": "mem_f90bdc098cb94e64",
+  "character_id": "char_c241ff86e3dd4ae1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们觉得废墟是什么造成的？",
+  "gold_id": "mem_331249a9f63f4134",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们穿过鸟居时，那些男人做了什么？",
+  "gold_id": "mem_3fa3c6acf28b4ec7",
+  "character_id": "char_a3914fe813b84a41",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "冰里封着什么东西？",
+  "gold_id": "mem_21603ae6a7804555",
+  "character_id": "char_2785eb61cda9496f",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "庞贝说的更紧急的事是什么？",
+  "gold_id": "mem_6e56c1e7982c4ce0",
+  "character_id": "char_c35c5b29ac79470b",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "密室里的两个女人在抱怨什么？",
+  "gold_id": "mem_24bbf3f66be04a7e",
+  "character_id": "char_d5529ee0f7ea48dd",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "施耐德为什么在别人身上装信号？",
+  "gold_id": "mem_38535e49026a4bb1",
+  "character_id": "char_365f7b0ddb834d84",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "她们在聊卖刀的事吗？",
+  "gold_id": "mem_84aea30e29c94707",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路鸣泽钓上来什么了？",
+  "gold_id": "mem_5d2319a261054cec",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "源稚生准备了什么样的迎接？",
+  "gold_id": "mem_a7a5dbfa6a414a5d",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "恺撒和楚子航拿了哪些武器？",
+  "gold_id": "mem_36fa22758b4241dc",
+  "character_id": "char_1a5cfc8f93e14dcc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "古德里安在图书馆做什么？",
+  "gold_id": "mem_eab5e94b59914396",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "装备部那帮人做实验时还干了什么？",
+  "gold_id": "mem_a85f9db29b3542e9",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们下水前带了什么护身的东西？",
+  "gold_id": "mem_3fbacafe87ab46f3",
+  "character_id": "char_076240136c24435e",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路鸣泽对路明非说了什么狠话？",
+  "gold_id": "mem_811403b388b74008",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们在深海看到了什么吓人的东西？",
+  "gold_id": "mem_77d85735a0984ff5",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非教同伴怎么喝茶才不失礼？",
+  "gold_id": "mem_c27b4c1262fb4cc4",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "恺撒买了什么古怪东西上街溜达？",
+  "gold_id": "mem_80b1a5d7529c445a",
+  "character_id": "char_c241ff86e3dd4ae1",
+  "kind": "excerpt",
+  "scene": "争执",
+  "source": "semantic"
+ },
+ {
+  "query": "诺诺是怎么推断出那是龙王住处的？",
+  "gold_id": "mem_aec860021ad44eab",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "那个神秘女人到温泉时是什么打扮？",
+  "gold_id": "mem_fed2a9735a734aee",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "芬格尔给路明非解释了什么考试？",
+  "gold_id": "mem_31e549381a234df8",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "船长为什么不肯让大家撤离？",
+  "gold_id": "mem_f97cbb18a5864b30",
+  "character_id": "char_42825e2e7ba44fb9",
+  "kind": "excerpt",
+  "scene": "雨夜",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非和诺诺打赌时说了什么？",
+  "gold_id": "mem_66d42d74ddad437d",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非怎么用那张卡片救人的？",
+  "gold_id": "mem_4240200b37324491",
+  "character_id": "char_14d5e94f6c864f04",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们为什么不敢开枪了？",
+  "gold_id": "mem_82e88cd76b6a406b",
+  "character_id": "char_aa2c0fc9c1f040ff",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个小女孩为什么独自去中国？",
+  "gold_id": "mem_c0d6483a30ea4b04",
+  "character_id": "char_d5ff9bb0c73d45d1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非向路鸣泽要了谁的技能？",
+  "gold_id": "mem_0bba6c5e7d9c4f09",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "樱井明为什么说自己是蛾子？",
+  "gold_id": "mem_7b6e552a71134a33",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "源稚生为什么总裹着风衣？",
+  "gold_id": "mem_8884bdfd3d644089",
+  "character_id": "char_a3914fe813b84a41",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热为什么对所长点头摇头很头疼？",
+  "gold_id": "mem_c46e4bfaf63c49cd",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非和陈雯雯一起走时聊了什么？",
+  "gold_id": "mem_c8beb81062974d32",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "那个贵宾为什么买那么多婚纱？",
+  "gold_id": "mem_969b7e5654b24d9e",
+  "character_id": "char_3ab9971d9a1841ca",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "的，现在没有工作，想应聘…酒馆的时候发生了什么",
+  "gold_id": "mem_b2ff40089ab44773",
+  "character_id": "char_aa2c0fc9c1f040ff",
+  "kind": "excerpt",
+  "scene": "酒馆",
+  "source": "semantic"
+ },
+ {
+  "query": "“不不，不是这样的。局长…雨夜的时候发生了什么",
+  "gold_id": "mem_7765b20b1ff34453",
+  "character_id": "char_280777dd9daf4384",
+  "kind": "excerpt",
+  "scene": "雨夜",
+  "source": "semantic"
+ },
+ {
+  "query": "候，同一片月光下她拉着某…战斗的时候发生了什么",
+  "gold_id": "mem_ca20aba618b044e1",
+  "character_id": "char_f18a52ba21974270",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "樱井明的进攻也有几十种手…战斗的时候发生了什么",
+  "gold_id": "mem_6948c5f58cf040dc",
+  "character_id": "char_ff03424564cb492f",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "你应该叫我师姐。”“恺撒…离别的时候发生了什么",
+  "gold_id": "mem_e474b34bb32c49ea",
+  "character_id": "char_d2b32026d61a4840",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "任务开始的时候人家给你三…战斗的时候发生了什么",
+  "gold_id": "mem_6aa22d9fd6a94caf",
+  "character_id": "char_f5a57fe54b754260",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "世界》的忠实玩家，非常希…战斗的时候发生了什么",
+  "gold_id": "mem_343d710b096d404d",
+  "character_id": "char_4136f43a9fdf4c1d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "风割面，恺撒忽然意识到那…战斗的时候发生了什么",
+  "gold_id": "mem_0723a0231c444cf9",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "家都跟着跑，街上不全乱套…战斗的时候发生了什么",
+  "gold_id": "mem_8f1b4dcccb624818",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "的人一起呆上足足十二个小…战斗的时候发生了什么",
+  "gold_id": "mem_7f3bc6a32a844eb8",
+  "character_id": "char_8df6b00a6c924515",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "雨，我就不会打伞。”路明…战斗的时候发生了什么",
+  "gold_id": "mem_e45b611188454c94",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "割。司机不在车里，再也没…战斗的时候发生了什么",
+  "gold_id": "mem_917af62c17ee4867",
+  "character_id": "char_991f3e090beb4f19",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "然校董会的决议非常重要，…离别的时候发生了什么",
+  "gold_id": "mem_7e1d876c76094867",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "离别",
+  "source": "semantic"
+ },
+ {
+  "query": "梦里，行不行？”“别费心…战斗的时候发生了什么",
+  "gold_id": "mem_d3b96fcc8c514358",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "能确定的是路明非，但希尔…战斗的时候发生了什么",
+  "gold_id": "mem_8972ae9c211844ed",
+  "character_id": "char_8a0c8cd008534077",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "到三味书屋》里那个先生，…战斗的时候发生了什么",
+  "gold_id": "mem_eb8cb785bcd24506",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "惊叹。樱井明忽然觉得自己…战斗的时候发生了什么",
+  "gold_id": "mem_30877d6ea81a4991",
+  "character_id": "char_ff03424564cb492f",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他倒是说干就干，抓起手提…争执的时候发生了什么",
+  "gold_id": "mem_16c9fedca9744f59",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "excerpt",
+  "scene": "争执",
+  "source": "semantic"
+ },
+ {
+  "query": "材必须来自遥远的北海道，…战斗的时候发生了什么",
+  "gold_id": "mem_ce4b79ac150740db",
+  "character_id": "char_e068b9a29c5f4497",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "环视舱里穿着黑色作战服的…战斗的时候发生了什么",
+  "gold_id": "mem_bd87f3d99eb14542",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "那个ID是什么时候注册的？",
+  "gold_id": "mem_b6cb9d317d8d4236",
+  "character_id": "char_1bf50955e5ad4723",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他为什么说自己吃掉了罪恶？",
+  "gold_id": "mem_7a8858c388c44bc3",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "她最后跑向了什么地方？",
+  "gold_id": "mem_7a9af5f49bde427e",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "校长打算怎么对付那些龙王？",
+  "gold_id": "mem_407fd0d00f6543fb",
+  "character_id": "char_c241ff86e3dd4ae1",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非偷看女孩时在想什么？",
+  "gold_id": "mem_6bb702cb51e94847",
+  "character_id": "char_1a5cfc8f93e14dcc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "庞贝是怎么到那里的？",
+  "gold_id": "mem_81248440907242ed",
+  "character_id": "char_c35c5b29ac79470b",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热对犬山贺说了什么？",
+  "gold_id": "mem_28be8f6d88864b05",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "诺诺的照片里为什么总是一个人？",
+  "gold_id": "mem_094e3684c0cb4061",
+  "character_id": "char_8df6b00a6c924515",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热打算带多少人去日本？",
+  "gold_id": "mem_d58c4cb698004432",
+  "character_id": "char_d5529ee0f7ea48dd",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "昂热和拉面师傅是什么关系？",
+  "gold_id": "mem_74e8da0fa3a64297",
+  "character_id": "char_e693388a26b14396",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "本精心设计的行动，却被一…战斗的时候发生了什么",
+  "gold_id": "mem_89deb0c3e03c445c",
+  "character_id": "char_7b0ad00c3b7b4dc7",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "设计的行动，却被一辆鬼魅…战斗的时候发生了什么",
+  "gold_id": "mem_37fe4cf393b14fc8",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "summary",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "里一团乱糟糟，难道是跟路…战斗的时候发生了什么",
+  "gold_id": "mem_08536e971932473b",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "的起源书，作者自称是埃及…战斗的时候发生了什么",
+  "gold_id": "mem_a1efb0b7b60f4f9f",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "的供奉殿里黑着灯，源稚生…战斗的时候发生了什么",
+  "gold_id": "mem_c6f48ddf1c724660",
+  "character_id": "char_8a0c8cd008534077",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "香槟里……”“嗦嘎！”路…战斗的时候发生了什么",
+  "gold_id": "mem_94be689b3937439a",
+  "character_id": "char_f18a52ba21974270",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "香烟，面无表情地看着来不…告白的时候发生了什么",
+  "gold_id": "mem_3e982d2c12794153",
+  "character_id": "char_43eac71b6cc347a6",
+  "kind": "excerpt",
+  "scene": "告白",
+  "source": "semantic"
+ },
+ {
+  "query": "而死的，你的死因必然是肺…战斗的时候发生了什么",
+  "gold_id": "mem_aaf903b4d501441b",
+  "character_id": "char_7e254641e7364d05",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "组大吃一惊……当然也可能…战斗的时候发生了什么",
+  "gold_id": "mem_b3667ddaa6f44deb",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "“龙王诺顿！”从船头看去…战斗的时候发生了什么",
+  "gold_id": "mem_3804c3e183ac4b47",
+  "character_id": "char_36b40771fd6f4615",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "楚子航为什么非要追问路明非感情的事？",
+  "gold_id": "mem_2c77d5bc9fbf4022",
+  "character_id": "char_f18a52ba21974270",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们在深海里看到了什么奇怪的东西？",
+  "gold_id": "mem_3ec2a6d2e7064841",
+  "character_id": "char_015c6c0e870c44cb",
+  "kind": "excerpt",
+  "scene": "雨夜",
+  "source": "semantic"
+ },
+ {
+  "query": "雷娜塔在黑暗房间里发现了谁？",
+  "gold_id": "mem_5905828d16674712",
+  "character_id": "char_81f271764f564fd2",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非在网吧里听到动画台词时想了什么？",
+  "gold_id": "mem_46a334112b6f45f5",
+  "character_id": "char_7461e4eaf38949dc",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "他们为什么把七宗罪便宜卖给昂热？",
+  "gold_id": "mem_88ca72aa181141ca",
+  "character_id": "char_29858e8fbe774dd4",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "陈墨瞳在饭桌上怎么逗路明非的？",
+  "gold_id": "mem_2f3c81c424814f66",
+  "character_id": "char_c241ff86e3dd4ae1",
+  "kind": "excerpt",
+  "scene": "校园",
+  "source": "semantic"
+ },
+ {
+  "query": "路鸣泽突然出现时说了什么俏皮话？",
+  "gold_id": "mem_3be0d07cf27b4edb",
+  "character_id": "char_dcd26be5354e4f5d",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非他们到芝加哥后遇到了什么麻烦？",
+  "gold_id": "mem_df02e2bdc9804ef3",
+  "character_id": "char_07650101a0c44f79",
+  "kind": "excerpt",
+  "scene": "雨夜",
+  "source": "semantic"
+ },
+ {
+  "query": "老人怎么看待杀人和修行之间的关系？",
+  "gold_id": "mem_14ef0e409243435a",
+  "character_id": "char_8df6b00a6c924515",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ },
+ {
+  "query": "路明非在校内新闻网上被写成了什么样？",
+  "gold_id": "mem_9ae375ca5238443d",
+  "character_id": "char_f5a57fe54b754260",
+  "kind": "excerpt",
+  "scene": "战斗",
+  "source": "semantic"
+ }
+]
