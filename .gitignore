@@ -97,3 +97,6 @@ video_*.mp4
 
 # ---- 一次性脚本 ----
 wipe_doubao.ps1
+
+# ---- 测试产物 GIF ----
+pixel_*.gif
