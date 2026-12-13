@@ -15,6 +15,7 @@ backend/.env
 # 下面的 `!stickers` 就失效了。
 backend/data/*
 backend/data-docker/
+backend/data-docker.bak-*/
 *.db
 *.db-shm
 *.db-wal
