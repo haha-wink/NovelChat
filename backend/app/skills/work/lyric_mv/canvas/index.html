@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>lyric_mv canvas renderer</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; overflow: hidden; }
+  canvas { display: block; }
+</style>
+</head>
+<body>
+<script type="module">
+  // Carry the page query into the module URL so the whole ES module graph
+  // is re-fetched when the driver bumps its nonce (otherwise Chrome keeps
+  // serving the old paint.js for the lifetime of the process).
+  const v = location.search || ''
+  await import(`./main.js${v}`)
+</script>
+</body>
+</html>

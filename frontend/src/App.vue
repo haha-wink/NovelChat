@@ -35,11 +35,8 @@
       </span>
     </div>
 
-    <!-- 视图：书架 / 群聊 / 群聊信息 / 单聊 -->
-    <ShelfPage v-if="view === 'shelf'" />
-    <GroupChatPage v-else-if="view === 'group'" />
-    <GroupInfoPage v-else-if="view === 'groupInfo'" />
-    <CharacterChatPage v-else />
+    <!-- 视图由路由决定：/ 书架、/group/:id 群聊、/group/:id/info 群信息、/chat/:id 单聊 -->
+    <router-view />
 
     <!-- 浮层 -->
     <MergePicker />
@@ -54,14 +51,10 @@ import { onMounted, onUnmounted } from 'vue'
 import CharacterStatus from './components/modals/CharacterStatus.vue'
 import CharacterEditor from './components/modals/CharacterEditor.vue'
 import MergePicker from './components/modals/MergePicker.vue'
-import CharacterChatPage from './pages/CharacterChatPage.vue'
-import GroupChatPage from './pages/GroupChatPage.vue'
-import GroupInfoPage from './pages/GroupInfoPage.vue'
-import ShelfPage from './pages/ShelfPage.vue'
 import { useApp } from './stores/app.js'
 
 // 外壳只负责：顶栏 + 按 view 切页面 + 挂浮层
-const { view, myName, health, error, onNameChange, goShelf, bootstrap, stopPolling } = useApp()
+const { myName, health, error, onNameChange, goShelf, bootstrap, stopPolling } = useApp()
 
 onMounted(bootstrap)
 onUnmounted(stopPolling)

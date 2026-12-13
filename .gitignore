@@ -58,3 +58,42 @@ _external/
 # 技能包下载的二进制依赖（用 scripts/fetch_animation_deps.py 获取）
 backend/app/skills/work/animation/bin/
 !backend/app/skills/work/animation/bin/.gitkeep
+
+# ---- Docker 卷数据（8.9G，绝对不能入库）----
+docker-data/
+
+# ---- 本地工具与备份（体积大，属于个人环境）----
+.tools/
+_doubao_backup/
+_fge/
+dsh-image-gen/
+
+# ---- 渲染/出图的中间产物 ----
+anim_work/
+gif_work/
+char_cards/
+images/
+
+# ---- 临时验证截图（probe-*.png 是调试用）----
+probe-*.png
+*.tmp.png
+
+# ---- 一次性清理脚本（个人环境专用）----
+clean_*.ps1
+
+# ---- 技能包的二进制依赖（同 animation/bin，用脚本获取）----
+backend/app/skills/work/lyric_mv/bin/
+!backend/app/skills/work/lyric_mv/bin/.gitkeep
+
+# ---- 个人开发目录 / 素材（体积巨大）----
+sk/
+skills-dev/
+video_analysis/
+walk_work/
+
+# ---- 演示视频（体积大，按需生成）----
+story_mv_*.mp4
+video_*.mp4
+
+# ---- 一次性脚本 ----
+wipe_doubao.ps1

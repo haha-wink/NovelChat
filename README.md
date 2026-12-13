@@ -15,6 +15,7 @@
 - [架构总览](#架构总览)
 - [技术栈](#技术栈)
 - [快速开始](#快速开始)
+- [Docker 部署（轻量）](#docker-部署轻量)
 - [自检](#自检)
 - [项目结构](#项目结构)
 - [文档](#文档)
@@ -172,6 +173,26 @@ copy backend\.env.example backend\.env    # 填 DEEPSEEK_API_KEY
 
 > 未装动画依赖也能正常使用聊天与工作能力，animation 技能会自动隐身；依赖齐了自动出现。
 
+### 两种启动方式
+
+| 方式 | 命令 | 地址 | 适合 |
+|---|---|---|---|
+| 本地开发（热重载） | `.\scripts\dev.ps1` | http://localhost:5173 | 改代码：Vite HMR + 后端 `--reload` |
+| Docker（前后端容器） | `docker compose up -d --build` | http://localhost:8080 | 日常使用、演示、接近部署形态 |
+
+两者共用 `backend/.env` 与 `backend/data`（Docker 把该目录挂进容器），数据不隔离，可以随时来回切。
+
+### 页面地址（前端路由）
+
+| 路径 | 页面 |
+|---|---|
+| `/` | 书架 |
+| `/group/:shelfId` | 群聊 |
+| `/group/:shelfId/info` | 群聊信息（成员、合并、群名） |
+| `/chat/:characterId` | 单聊 |
+
+刷新、收藏、直接粘地址都能恢复到对应页面，未知路径回书架。nginx 侧已有 `try_files $uri $uri/ /index.html` 兜底，不需要额外配置。
+
 ### 常用配置
 
 全部在 `backend/.env`，完整模板与逐项注释见 [`backend/.env.example`](backend/.env.example)：
@@ -186,6 +207,96 @@ copy backend\.env.example backend\.env    # 填 DEEPSEEK_API_KEY
 | `DIALOGUE_JUDGE_MODE` | `off` / `auto`（默认，歧义才问模型）/ `always` |
 | `GROUP_MAX_SPEAKERS` / `GROUP_MAX_ROUNDS` | 群聊成本闸门 |
 | `GRAPH_CHECKPOINT_RETENTION_DAYS` | 对话断点保留天数（默认 7） |
+
+## Docker 部署（轻量）
+
+两个镜像：后端 FastAPI + 前端 nginx（顺带把 `/api` 反代到后端）。
+前端代码里所有请求都是相对路径 `/api/...`，所以换端口、换域名都不用重新构建前端。
+
+```powershell
+# 1. 准备密钥（只需一次）
+copy backend\.env.example backend\.env     # 填 DEEPSEEK_API_KEY
+
+# 2. 构建并启动
+docker compose up -d --build
+
+# 3. 打开 http://localhost:8080
+```
+
+| 地址 | 用途 |
+|---|---|
+| http://localhost:8080 | 前端页面（部署时唯一需要对外暴露的端口） |
+| http://localhost:8000/docs | 后端 OpenAPI 文档（调试用） |
+| http://localhost:8000/api/health | 健康检查（compose 的 healthcheck 就用它） |
+
+### 体积（实测）
+
+后端以非 root（uid 10001）运行，两个镜像都带健康检查与 `restart: unless-stopped`。
+
+| 镜像 | 体积 | 内容 |
+|---|---|---|
+| `novelchat-frontend` | 74MB | nginx + 静态产物（232KB） |
+| `novelchat-backend`，`INSTALL_ML=0` | 570MB | 词法检索（BM25）+ 词表情绪 |
+| `novelchat-backend`，`INSTALL_ML=1`（默认） | 2.24GB | 再加 CPU 版 torch（解压后约 1.4GB）+ transformers + onnxruntime |
+
+| 构建开关 | 默认 | 作用 |
+|---|---|---|
+| `INSTALL_ML` | `1` | `0` = 不装 torch/transformers/onnxruntime，RAG 自动降级词法检索、情绪走词表规则 |
+| `INSTALL_ANIMATION` | `0` | `1` = 把动画渲染依赖打进镜像（chrome-headless-shell 237MB + ffmpeg 等约 100MB）。默认不带，animation 技能自动隐身 |
+| `PIP_INDEX_URL` | 官方 PyPI | 构建参数，国内改清华源 |
+| `NPM_REGISTRY` | 官方 npm | 构建参数，国内改淘宝源 |
+
+```powershell
+# 最小档：约 570MB，不装本地模型推理
+$env:INSTALL_ML = "0"
+docker compose up -d --build
+
+# 要动画 MV 渲染能力（再加约 340MB，且容器内还需 node/ffmpeg/chrome）
+$env:INSTALL_ML = "1"
+$env:INSTALL_ANIMATION = "1"
+docker compose up -d --build
+```
+
+为什么默认不带动画依赖：`backend/app/skills/work/animation/bin` 里是
+`chrome-headless-shell`（237MB）和 ffmpeg（约 100MB），而技能本身检测不到依赖会自动隐身
+（启动日志 `技能包体检通过：8 个技能`，`/api/health` 里 `animation.available=false`）。
+聊天、抽取、群聊、工作模式都不需要它。
+
+轻量档不是"功能阉割"：重型依赖全是函数内延迟导入，缺包时
+`backend/app/services/memory/rag.py` 的 `_load_embedder()` 捕获异常后返回 `None`，
+检索自动走 lexical；情绪模型拿不到 `onnxruntime` 就回退词表。聊天、抽取、群聊都不受影响，
+只是长期记忆的召回质量会下降。
+
+torch 特意从 CPU 索引装（`--index-url https://download.pytorch.org/whl/cpu`）：
+默认 PyPI 的 torch 轮子捆着整套 CUDA，光 wheel 就 2GB+，解压后更大。
+
+### 国内网络加速
+
+```powershell
+# pip 走清华源、npm 走淘宝源（默认是官方源）
+docker compose build `
+  --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+
+# 前端单独构建时
+docker build --build-arg NPM_REGISTRY=https://registry.npmmirror.com -t novelchat-frontend ./frontend
+```
+
+### 数据与升级
+
+- `backend/data` 整个目录挂进容器（`./backend/data:/app/data`）：书、角色、聊天记忆、模型、贴纸都在里面
+- 升级镜像只要 `docker compose up -d --build`，数据不动；备份 = 复制 `backend/data`
+- 只有贴纸（19 个文件）打进镜像，其余 data 内容不进构建上下文——
+  `data/animation` 自己就有 800MB / 2.4 万文件，塞进构建上下文会让每次 `docker build` 卡在传文件
+
+### 排障
+
+| 现象 | 原因 / 处理 |
+|---|---|
+| `permission denied ... npipe:////./pipe/dockerDesktopLinuxEngine` | Docker Desktop 没启动，或当前 shell 访问不到命名管道 |
+| `unknown command: docker compose` / `docker buildx` | CLI 插件没被识别。插件在 `%USERPROFILE%\.docker\cli-plugins`，若 `DOCKER_CONFIG` 指向别处就不生效：`$env:DOCKER_CONFIG="$env:USERPROFILE\.docker"` |
+| 容器起来了但上传小说抽不出角色 | `backend/.env` 里没填 `DEEPSEEK_API_KEY`（日志会打印警告） |
+| 前端页面能开但接口 502 | 后端还在启动（首次建库 + 技能包体检），`docker compose logs -f backend` 看进度 |
+| RAG 状态显示 lexical | 模型不在 `backend/data/models`，或用的是轻量档 |
 
 ## 自检
 
@@ -221,7 +332,7 @@ cd frontend; npm run build
 │   ├── data/                 # 运行时数据（不入库）：数据库、原文、模型、成片
 │   └── .env.example          # 配置模板（含逐项注释）
 ├── frontend/
-│   ├── src/                  # Vue 3：4 视图 + 3 浮层 + 状态单例 + SSE 封装
+│   ├── src/                  # Vue 3：4 视图 + 3 浮层 + 状态单例 + 路由 + SSE 封装
 │   └── tests/                # SSR 渲染冒烟
 ├── docs/                     # 设计与分析文档（见下节索引）
 └── scripts/                  # 安装 / 启动 / 取模型 / 自检脚本
