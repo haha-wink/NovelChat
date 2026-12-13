@@ -1,9 +1,10 @@
-﻿// 临时 SSR 冒烟：灌入假数据后把四个视图 + 三个浮层各渲染一遍。
+// 临时 SSR 冒烟：灌入假数据后把四个视图 + 三个浮层各渲染一遍。
 // 模板里任何未定义绑定、null 解引用都会在这里直接抛错。
 import { createSSRApp } from 'vue'
 import { renderToString } from 'vue/server-renderer'
 
 import App from '../src/App.vue'
+import { router } from '../src/router.js'
 import { useApp } from '../src/stores/app.js'
 
 const character = {
@@ -126,9 +127,16 @@ export async function renderAll() {
   seed(app)
 
   const out = {}
-  for (const view of ['shelf', 'group', 'groupInfo', 'chat']) {
-    app.view.value = view
-    out[view] = await renderToString(createSSRApp(App))
+  // 页面由路由决定：逐个 push 到目标地址再渲染，键名保持原来的视图名
+  const routes = {
+    shelf: '/',
+    group: '/group/shelf_1',
+    groupInfo: '/group/shelf_1/info',
+    chat: '/chat/char_1'
+  }
+  for (const [view, path] of Object.entries(routes)) {
+    await router.push(path)
+    out[view] = await renderToString(createSSRApp(App).use(router))
   }
 
   app.merge.open = true
@@ -156,7 +164,7 @@ export async function renderAll() {
     },
     member
   }
-  out.modals = await renderToString(createSSRApp(App))
+  out.modals = await renderToString(createSSRApp(App).use(router))
 
   return out
 }

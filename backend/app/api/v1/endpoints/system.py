@@ -6,9 +6,10 @@ import hashlib
 import uuid
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 
 import skills.registry as skills_registry  # noqa: E402
 from api.v1.deps import *  # noqa: F401,F403
@@ -103,13 +104,25 @@ async def animation_jobs(limit: int = 20, conversation_id: str = "") -> list[dic
 _JOB_ID = re.compile(r"^anim_[0-9a-f]{6,}$")
 
 
+def _content_disposition(disposition: str, name: str) -> str:
+    """拼 Content-Disposition，**中文文件名要按 RFC 5987 编码**。
+
+    HTTP 头只能是 latin-1，直接塞中文会让 Starlette 抛
+    ``UnicodeEncodeError``（端点 500）。这里同时给 ASCII 兜底名和
+    ``filename*`` 的 UTF-8 版本，浏览器优先用后者。
+    """
+    ascii_name = name.encode("ascii", "replace").decode("ascii").replace("?", "_")
+    quoted = quote(name, safe="")
+    return f"{disposition}; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted}"
+
+
 def _serve_video(path: Path, request: Request, *, download: bool) -> Response:
     """发视频文件，支持 Range（否则浏览器拖不动进度条）。"""
     size = path.stat().st_size
     disposition = "attachment" if download else "inline"
     headers = {
         "Accept-Ranges": "bytes",
-        "Content-Disposition": f'{disposition}; filename="{path.name}"',
+        "Content-Disposition": _content_disposition(disposition, path.name),
         "Cache-Control": "private, max-age=3600",
     }
 
@@ -574,3 +587,129 @@ async def list_channels() -> dict:
 
 
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# 歌词 MV（lyric_mv 技能）
+#
+# 和 /animation 那组分开：lyric_mv 的 job_id 是纯 hex（不带 anim_ 前缀），
+# 目录在 data/lyric_mv/，产物是「成片 + 分镜表 + 关键帧」三件套。
+# 前端任务栏按 skill 字段区分，不需要改渲染卡片的接口。
+# ---------------------------------------------------------------------------
+
+#: lyric_mv 任务号：12 位 hex
+_LYRIC_JOB_ID = re.compile(r"^[0-9a-f]{6,16}$")
+
+
+def _lyric_engine():
+    import skills.work.lyric_mv.engine as lyric_engine
+
+    return lyric_engine
+
+
+@router.get("/lyric-mv")
+async def lyric_mv_jobs(limit: int = 20, conversation_id: str = "") -> list[dict]:
+    """歌词 MV 任务列表（右侧任务栏用）。"""
+    engine = _lyric_engine()
+    return await anyio.to_thread.run_sync(
+        functools.partial(engine.list_jobs, limit=limit,
+                          conversation_id=(conversation_id or ""))
+    )
+
+
+@router.get("/lyric-mv/capabilities")
+async def lyric_mv_capabilities() -> dict:
+    """这台机器能不能渲：canvas / pillow 两条路线分别报。"""
+    engine = _lyric_engine()
+    return await anyio.to_thread.run_sync(engine.capabilities)
+
+
+@router.post("/lyric-mv/start", status_code=201)
+async def lyric_mv_start(payload: dict) -> dict:
+    """界面直接起任务（不经过模型）：歌词文件 / 配乐 / 一句话需求。"""
+    engine = _lyric_engine()
+
+    lyrics_file = str(payload.get("lyrics_file") or "").strip()
+    audio = str(payload.get("audio") or "").strip()
+    if lyrics_file and not Path(lyrics_file).is_file():
+        raise HTTPException(status_code=400, detail="歌词文件不存在，请重新上传")
+    if audio and not Path(audio).is_file():
+        raise HTTPException(status_code=400, detail="音频文件不存在，请重新上传")
+
+    job = await anyio.to_thread.run_sync(
+        functools.partial(
+            engine.create_job,
+            prompt=str(payload.get("prompt") or "帮我做一份歌词 MV"),
+            lyrics=str(payload.get("lyrics") or ""),
+            lyrics_file=lyrics_file,
+            audio=audio,
+            duration=float(payload.get("duration") or 0),
+            section=str(payload.get("section") or ""),
+            quality=str(payload.get("quality") or ""),
+            title=str(payload.get("title") or ""),
+            conversation_id=str(payload.get("conversation_id") or ""),
+        )
+    )
+    if not job.get("ok"):
+        raise HTTPException(status_code=400, detail=job.get("error") or "起任务失败")
+    return {"ok": True, "job": job}
+
+
+@router.get("/lyric-mv/{job_id}")
+async def lyric_mv_job(job_id: str) -> dict:
+    """单个任务的状态（轮询用）。"""
+    engine = _lyric_engine()
+    if not _LYRIC_JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(engine.job_status, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
+
+
+@router.get("/lyric-mv/{job_id}/video")
+async def lyric_mv_video(job_id: str, request: Request, download: int = 0):
+    """成片（支持 Range，浏览器能拖进度条）。"""
+    engine = _lyric_engine()
+    if not _LYRIC_JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(engine.job_status, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    video = Path(str(job.get("out") or ""))
+    if not video.is_file():
+        raise HTTPException(status_code=404, detail="成片还没出来")
+    return await anyio.to_thread.run_sync(
+        functools.partial(_serve_video, video, request, download=bool(download))
+    )
+
+
+@router.get("/lyric-mv/{job_id}/storyboard")
+async def lyric_mv_storyboard(job_id: str):
+    """分镜表（Markdown）。"""
+    engine = _lyric_engine()
+    if not _LYRIC_JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(engine.job_status, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    path = Path(str(job.get("storyboard") or ""))
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="分镜表还没出来")
+    return PlainTextResponse(path.read_text(encoding="utf-8"),
+                             media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/lyric-mv/{job_id}/preview")
+async def lyric_mv_preview(job_id: str):
+    """关键帧联系表（四宫格 PNG）。"""
+    engine = _lyric_engine()
+    if not _LYRIC_JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="任务号不合法")
+    job = await anyio.to_thread.run_sync(engine.job_status, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    path = Path(str(job.get("preview") or ""))
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="关键帧还没出来")
+    return FileResponse(path, media_type="image/png")
