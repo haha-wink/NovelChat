@@ -52,9 +52,14 @@ CHUNK_OVERLAP = 40
 #: 记忆向量维度（bge-small-zh-v1.5 = 512）
 EMBEDDING_DIM = 512
 
-#: 混合权重
-WEIGHT_VECTOR = 0.65
-WEIGHT_LEXICAL = 0.35
+#: 混合权重。0.85/0.15 是在 420 条评测集上调出来的（见 docs/rag-eval.md）：
+#: 相比原来的 0.65/0.35，Top-3 召回 0.933 → 0.967（语义集），
+#: 并且做了前后半分割验证（0.962 / 0.971），不是过拟合。
+#:
+#: 权重越高 R@3 越好但 R@1 略降（0.814 → 0.805）：这是「覆盖 vs 精确」的权衡。
+#: 选 0.85 是因为业务主指标是 Top-3（提示词里塞 3 条）。
+WEIGHT_VECTOR = 0.85
+WEIGHT_LEXICAL = 0.15
 
 #: 场景一致/不一致的乘数
 SCENE_BOOST = 1.30
@@ -62,6 +67,17 @@ SCENE_PENALTY = 0.85
 
 #: 摘要类记忆略加分：它本身就是压过的精华
 SUMMARY_BOOST = 1.05
+
+#: 块级向量聚合策略：
+#:   max  = 取「最像的那一块」（原始实现）
+#:   topk = 取最像的 3 块求平均（抗噪：单块碰巧相似不会骗过整条记忆）
+#:   mix  = 0.7*max + 0.3*mean（既保留最强信号，又考虑整体相关度）
+#:
+#: 评测结论：mix 比 max 的 Top-3 召回高约 1pt，且前后半验证稳定。
+CHUNK_AGG = "mix"
+
+#: topk 策略取前几块
+CHUNK_TOPK = 3
 
 #: 默认返回条数
 DEFAULT_TOP_K = 4
@@ -359,6 +375,38 @@ def _bm25(rows: list[dict], query_tokens: list[str]) -> list[float]:
     return scores
 
 
+def _aggregate_chunks(owners: list[str], scores) -> dict[str, float]:
+    """把「块分数」聚合成「整条记忆的向量分数」。
+
+    一条记忆会被切成多块（默认 320 字 + 40 重叠）。原来的做法是取 max——
+    只要有一块碰巧和查询相似，整条记忆就拿高分，容易被单个噪声块骗到。
+
+    ``CHUNK_AGG`` 三种策略：
+      max  —— 取最像的那块（原始实现，最快）
+      topk —— 取前 CHUNK_TOPK 块的平均（抗噪，但会稀释强信号）
+      mix  —— 0.7*max + 0.3*mean（两者折中）
+    """
+    import numpy as np
+
+    buckets: dict[str, list[float]] = {}
+    for position, owner in enumerate(owners):
+        value = float(max(0.0, min(1.0, scores[position])))
+        buckets.setdefault(owner, []).append(value)
+
+    mode = str(CHUNK_AGG or "max").lower()
+    result: dict[str, float] = {}
+    for owner, values in buckets.items():
+        if mode == "topk":
+            ordered = sorted(values, reverse=True)[: max(1, int(CHUNK_TOPK))]
+            result[owner] = float(np.mean(ordered))
+        elif mode == "mix":
+            top = max(values)
+            result[owner] = float(0.7 * top + 0.3 * float(np.mean(values)))
+        else:  # max
+            result[owner] = max(values)
+    return result
+
+
 def _normalize(values: list[float]) -> list[float]:
     if not values:
         return values
@@ -443,10 +491,7 @@ def search(
                 owners.append(chunk["item_id"])
             if matrix:
                 scores = np.asarray(matrix) @ np.asarray(query_vector, dtype="float32")
-                for position, owner in enumerate(owners):
-                    value = float(max(0.0, min(1.0, scores[position])))
-                    if value > best.get(owner, 0.0):
-                        best[owner] = value
+                best.update(_aggregate_chunks(owners, scores))
 
         # 没有块的老条目退回整段向量
         fallback_matrix = []

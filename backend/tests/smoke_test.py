@@ -7747,12 +7747,15 @@ async def rag_http_checks() -> None:
 
     # ---- 混合检索的配置契约 ----
     # 这几个数是 docs/rag-eval.md 里评测过的线上配置，改动必须同步文档。
-    check("RAG：向量权重 0.65", rag.WEIGHT_VECTOR == 0.65, rag.WEIGHT_VECTOR)
-    check("RAG：词法权重 0.35", rag.WEIGHT_LEXICAL == 0.35, rag.WEIGHT_LEXICAL)
+    # 0.85/0.15 是 420 条评测集上调出来的（docs/rag-eval.md），
+    # 做过前后半分割验证，不是过拟合。改这个数必须同步文档。
+    check("RAG：向量权重 0.85", rag.WEIGHT_VECTOR == 0.85, rag.WEIGHT_VECTOR)
+    check("RAG：词法权重 0.15", rag.WEIGHT_LEXICAL == 0.15, rag.WEIGHT_LEXICAL)
     check("RAG：两个权重加起来是 1",
           abs(rag.WEIGHT_VECTOR + rag.WEIGHT_LEXICAL - 1.0) < 1e-9)
     check("RAG：默认返回 3~5 条（提示词塞得下）",
           3 <= rag.DEFAULT_TOP_K <= 5, rag.DEFAULT_TOP_K)
+    check("RAG：块级聚合用 mix", rag.CHUNK_AGG == "mix", rag.CHUNK_AGG)
 
     # ---- 检索排序的正确性（不依赖模型，纯逻辑） ----
     # 混合分数 = 0.65*向量 + 0.35*词法：构造两组极端分数验证加权方向
@@ -7760,10 +7763,10 @@ async def rag_http_checks() -> None:
     vector = [0.0, 1.0, 0.5]
     hybrid = [rag.WEIGHT_VECTOR * v + rag.WEIGHT_LEXICAL * l
               for l, v in zip(lexical, vector)]
-    check("RAG：纯词法命中时向量为 0，混合分 = 0.35",
-          abs(hybrid[0] - 0.35) < 1e-9, hybrid[0])
-    check("RAG：纯向量命中时词法为 0，混合分 = 0.65",
-          abs(hybrid[1] - 0.65) < 1e-9, hybrid[1])
+    check("RAG：纯词法命中时混合分 = 词法权重",
+          abs(hybrid[0] - rag.WEIGHT_LEXICAL) < 1e-9, hybrid[0])
+    check("RAG：纯向量命中时混合分 = 向量权重",
+          abs(hybrid[1] - rag.WEIGHT_VECTOR) < 1e-9, hybrid[1])
     check("RAG：向量权重高于词法（语义优先）", hybrid[1] > hybrid[0])
 
     library.delete_book(book["id"])

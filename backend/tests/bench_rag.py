@@ -358,10 +358,8 @@ def _vector_scores(rows: list[dict], query: str) -> Optional[list[float]]:
             owners.append(chunk["item_id"])
         if matrix:
             scores = np.asarray(matrix) @ np.asarray(query_vector, dtype="float32")
-            for position, owner in enumerate(owners):
-                value = float(max(0.0, min(1.0, scores[position])))
-                if value > best.get(owner, 0.0):
-                    best[owner] = value
+            # 用线上同一个聚合函数，保证评测和实际行为一致
+            best.update(rag._aggregate_chunks(owners, scores))
 
     rest_matrix, rest_owners = [], []
     for row in rows:
@@ -407,7 +405,7 @@ def ndcg_at(ranked: list[str], gold: str, k: int) -> float:
 # 主流程
 # ---------------------------------------------------------------------------
 def run(samples: int = 200, *, verbose: bool = False,
-        mode: str = "both") -> dict:
+        mode: str = "both", args_split: str = "") -> dict:
     """``mode``：literal（原文片段）/ semantic（语义改写）/ both。"""
     datasets: dict[str, list[dict]] = {}
     if mode in ("literal", "both"):
@@ -416,6 +414,15 @@ def run(samples: int = 200, *, verbose: bool = False,
     if mode in ("semantic", "both"):
         print(f"准备语义评测集（目标 {samples} 条，需调 LLM 改写）...")
         datasets["semantic"] = build_semantic_queries(samples)
+    if args_split:
+        half = args_split.lower()
+        trimmed = {}
+        for key, items in datasets.items():
+            mid = len(items) // 2
+            trimmed[key] = items[:mid] if half == "first" else items[mid:]
+        datasets = trimmed
+        print(f"  只用{('前' if half == 'first' else '后')}一半样本做验证")
+
     datasets = {k: v for k, v in datasets.items() if v}
     if not datasets:
         print("!! 没有可用的记忆数据，先导入小说/角色")
@@ -499,7 +506,7 @@ def report(data: dict) -> None:
         "none": "无RAG",
         "lexical": "纯BM25",
         "vector": "纯向量",
-        "hybrid": "混合0.65/0.35",
+        "hybrid": f"混合{rag.WEIGHT_VECTOR:g}/{rag.WEIGHT_LEXICAL:g}",
     }
     dataset_names = [k for k in data if k not in ("vector_ready", "samples")]
     samples = data.get("samples") or {}
@@ -635,12 +642,28 @@ def main() -> None:
                         help="评测集类型")
     parser.add_argument("--no-scene", action="store_true",
                         help="关掉场景加权（A/B 对照用）")
+    parser.add_argument("--wv", type=float, default=None,
+                        help="覆盖向量权重（如 0.75）")
+    parser.add_argument("--chunk-agg", default=None,
+                        choices=["max", "topk", "mix"],
+                        help="块级聚合策略")
+    parser.add_argument("--split", default="",
+                        help="只用数据集的一半：first 或 second（防过拟合验证）")
     args = parser.parse_args()
 
     global USE_SCENE
     USE_SCENE = not args.no_scene
+    if args.wv is not None:
+        wv = max(0.0, min(1.0, args.wv))
+        rag.WEIGHT_VECTOR = wv
+        rag.WEIGHT_LEXICAL = round(1.0 - wv, 4)
+        print(f"权重覆盖：向量 {rag.WEIGHT_VECTOR} / 词法 {rag.WEIGHT_LEXICAL}")
+    if args.chunk_agg:
+        rag.CHUNK_AGG = args.chunk_agg
+        print(f"块级聚合：{rag.CHUNK_AGG}")
     samples = 50 if args.quick else args.samples
-    data = run(samples, verbose=args.verbose, mode=args.mode)
+    data = run(samples, verbose=args.verbose, mode=args.mode,
+               args_split=args.split)
     report(data)
 
     if args.json and data:
