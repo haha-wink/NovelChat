@@ -1989,6 +1989,26 @@ body.resizing-task {
   cursor: not-allowed;
 }
 
+/* 清理按钮：比删除温和，用中性色 */
+.task-sweep {
+  padding: 3px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(43, 34, 51, 0.18);
+  background: #faf8f5;
+  color: #6b625b;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.task-sweep:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.task-sweep:hover:not(:disabled) {
+  background: #f2ede6;
+}
+
 .task-pick {
   flex: 0 0 auto;
   margin-right: 2px;

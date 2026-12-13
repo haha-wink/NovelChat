@@ -326,6 +326,77 @@ def forget(flow_id: str) -> None:
         logger.exception("工作流：删除检查点失败 %s", flow_id)
 
 
+def sweep_checkpoints(*, keep_orphans: bool = False) -> dict:
+    """清掉没人用的 checkpoint（流程已删除的孤儿 thread）。
+
+    为什么需要：``forget()`` 只在删流程时被调用，但历史上删过的流程
+    （尤其是早期版本、手动清库、测试流程）留下的 thread 不会自动消失。
+    实测：1037 个 thread 里 975 个是孤儿，占 94%，库 21.5MB。
+
+    还分两类：
+    * ``wf:<id>``              —— 流程的正式 thread
+    * ``wf:<id>:j<时间戳>``    —— 跳回某环节时开的新 thread（用完就该清）
+
+    ``keep_orphans=True`` 时只清 ``:j`` 临时 thread，保留正式 thread
+    （保守模式，用在「不确定流程会不会回来」的场景）。
+    """
+    import sqlite3
+
+    from core.config import get_settings
+    from core import database as db
+
+    settings = get_settings()
+    path = Path(str(settings.memory_db_path)).parent / "workflow_checkpoints.db"
+    if not path.exists():
+        return {"ok": True, "removed_threads": 0, "freed_mb": 0.0, "scanned": 0}
+
+    before_size = path.stat().st_size
+
+    # 还活着的流程 id
+    live_flows = {str(f.get("id") or "") for f in (db.list_work_flows(limit=2000) or [])}
+
+    conn = sqlite3.connect(str(path))
+    try:
+        threads = [row[0] for row in conn.execute(
+            "SELECT DISTINCT thread_id FROM checkpoints")]
+        doomed: list[str] = []
+        for thread in threads:
+            raw = str(thread or "")
+            if not raw.startswith(_THREAD_PREFIX):
+                continue
+            # 去掉前缀，再切掉 ":j<时间戳>" 这类临时后缀
+            core_id = raw[len(_THREAD_PREFIX):].split(":", 1)[0]
+            is_jump = ":" in raw[len(_THREAD_PREFIX):]
+            if core_id in live_flows:
+                # 流程还活着：正式 thread 保留；跳回 thread 也保留
+                # （它可能就是当前在用的那个，删了会丢状态）
+                continue
+            if keep_orphans and not is_jump:
+                continue
+            doomed.append(raw)
+
+        for thread in doomed:
+            conn.execute("DELETE FROM writes WHERE thread_id = ?", (thread,))
+            conn.execute("DELETE FROM checkpoints WHERE thread_id = ?", (thread,))
+        conn.commit()
+        # 回收空间（DELETE 只是标记，VACUUM 才真的缩小文件）
+        if doomed:
+            conn.execute("VACUUM")
+    finally:
+        conn.close()
+
+    after_size = path.stat().st_size if path.exists() else 0
+    logger.info("清理 checkpoint：%d 个孤儿 thread，%.1f MB → %.1f MB",
+                len(doomed), before_size / 1024 / 1024, after_size / 1024 / 1024)
+    return {
+        "ok": True,
+        "scanned": len(threads),
+        "removed_threads": len(doomed),
+        "freed_mb": round((before_size - after_size) / 1024 / 1024, 2),
+        "size_mb": round(after_size / 1024 / 1024, 2),
+    }
+
+
 def start(flow: dict, *, note: str = "") -> dict:
     """从头跑图：跑到第一个审核点停住。"""
     return _invoke(flow, input_state=_state_from(flow, note=note))

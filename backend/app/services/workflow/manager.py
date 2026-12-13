@@ -1213,6 +1213,58 @@ def _job_files(job_id: str) -> list[str]:
         return []
 
 
+def sweep_all(*, keep_orphans: bool = False) -> dict:
+    """一键清理工作流相关的所有垃圾数据。
+
+    清理项：
+    1. **孤儿 checkpoint** —— 流程已删除但 thread 还在（实测占 94%）
+    2. **共用工作区残留** —— 出图/预览的临时产物
+    3. **孤儿上传素材** —— 没人引用的音频/歌词
+
+    不会动：
+    * 还活着的流程的 checkpoint
+    * 正在跑的渲染任务
+    * 24 小时内上传的素材
+
+    返回 ``{checkpoints, workspace, assets, freed_mb, ...}``。
+    """
+    result: dict = {"ok": True, "freed_mb": 0.0}
+
+    # ① 孤儿 checkpoint
+    try:
+        from services.workflow import graph as graph_mod
+
+        result["checkpoints"] = graph_mod.sweep_checkpoints(keep_orphans=keep_orphans)
+        result["freed_mb"] += float(result["checkpoints"].get("freed_mb") or 0)
+    except Exception:  # noqa: BLE001 - 单项失败不影响其它
+        logger.exception("清理 checkpoint 失败")
+        result["checkpoints"] = {"ok": False, "error": "清理失败"}
+
+    # ② 共用工作区残留
+    try:
+        from skills.work.animation import engine as animation_engine
+
+        result["workspace"] = animation_engine.sweep_workspace()
+        result["freed_mb"] += float(result["workspace"].get("freed_mb") or 0)
+    except Exception:  # noqa: BLE001
+        logger.exception("清理工作区失败")
+        result["workspace"] = {"ok": False, "error": "清理失败"}
+
+    # ③ 孤儿上传素材
+    try:
+        from skills.work.animation import engine as animation_engine
+
+        result["assets"] = animation_engine.sweep_assets()
+        result["freed_mb"] += float(result["assets"].get("freed_mb") or 0)
+    except Exception:  # noqa: BLE001
+        logger.exception("清理素材失败")
+        result["assets"] = {"ok": False, "error": "清理失败"}
+
+    result["freed_mb"] = round(result["freed_mb"], 2)
+    logger.info("工作流清理完成：释放 %.1f MB", result["freed_mb"])
+    return result
+
+
 def can_start_new(conversation_id: str) -> bool:
     """这个对话能不能**再开一条**工作流。
 

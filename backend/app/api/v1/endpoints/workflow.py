@@ -76,6 +76,59 @@ async def workflow_delete(flow_id: str):
     return result
 
 
+@router.post("/workflow/sweep")
+async def workflow_sweep(keep_orphans: bool = False):
+    """清理工作流垃圾数据：孤儿 checkpoint、工作区残留、孤儿素材。
+
+    ``keep_orphans=true`` 时只清临时 thread，保留正式 thread（保守模式）。
+    """
+    from services.workflow import manager as manager_mod
+
+    result = await anyio.to_thread.run_sync(
+        functools.partial(manager_mod.sweep_all, keep_orphans=keep_orphans))
+    return result
+
+
+@router.get("/workflow/sweep/preview")
+async def workflow_sweep_preview():
+    """预览能清多少（不实际删除）。"""
+    from services.workflow import graph as graph_mod
+
+    def _scan() -> dict:
+        import sqlite3
+
+        from core import database as db
+        from core.config import get_settings
+        from pathlib import Path as _P
+
+        settings = get_settings()
+        path = _P(str(settings.memory_db_path)).parent / "workflow_checkpoints.db"
+        if not path.exists():
+            return {"orphan_threads": 0, "total_threads": 0, "size_mb": 0.0}
+        live = {str(f.get("id") or "") for f in (db.list_work_flows(limit=2000) or [])}
+        conn = sqlite3.connect(str(path))
+        try:
+            threads = [r[0] for r in conn.execute(
+                "SELECT DISTINCT thread_id FROM checkpoints")]
+        finally:
+            conn.close()
+        orphans = 0
+        for thread in threads:
+            raw = str(thread or "")
+            if not raw.startswith("wf:"):
+                continue
+            core_id = raw[3:].split(":", 1)[0]
+            if core_id not in live:
+                orphans += 1
+        return {
+            "orphan_threads": orphans,
+            "total_threads": len(threads),
+            "size_mb": round(path.stat().st_size / 1024 / 1024, 2),
+        }
+
+    return await anyio.to_thread.run_sync(_scan)
+
+
 @router.post("/workflow/bulk-delete")
 async def workflow_bulk_delete(payload: dict):
     """批量删除：``{"ids": ["wf_...", ...]}``。"""

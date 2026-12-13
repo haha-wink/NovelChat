@@ -284,6 +284,13 @@
             :title="selectedIds.length ? `删掉选中的 ${selectedIds.length} 个任务和它们的文件` : '先勾选要删的任务'"
             @click="deleteSelected"
           >删除选中{{ selectedIds.length ? `（${selectedIds.length}）` : '' }}</button>
+          <!-- 清理：孤儿 checkpoint（流程删了但状态还在）+ 工作区残留 + 没人引用的素材 -->
+          <button
+            class="task-sweep"
+            :disabled="taskPanel.busy === 'sweep'"
+            title="清理垃圾数据：已删除流程的断点状态、出图临时文件、没人引用的上传素材"
+            @click="sweepGarbage"
+          >{{ taskPanel.busy === 'sweep' ? '清理中…' : '清理' }}</button>
         </div>
 
         <p v-if="taskPanel.error" class="error">{{ taskPanel.error }}</p>
@@ -685,6 +692,30 @@ function toggleSelect(id, checked) {
 
 function toggleSelectAll(checked) {
   selectedIds.value = checked ? taskPanel.jobs.map((job) => job.id) : []
+}
+
+//: 清理垃圾数据：孤儿 checkpoint / 工作区残留 / 孤儿素材
+async function sweepGarbage() {
+  taskPanel.busy = 'sweep'
+  taskPanel.error = ''
+  try {
+    const result = await api('/api/workflow/sweep', { method: 'POST' })
+    const freed = Number(result?.freed_mb || 0)
+    const threads = Number(result?.checkpoints?.removed_threads || 0)
+    const files = Number(result?.workspace?.removed || 0)
+      + Number(result?.assets?.removed || 0)
+    const parts = []
+    if (threads) parts.push(`${threads} 个断点`)
+    if (files) parts.push(`${files} 个临时文件`)
+    taskPanel.error = parts.length
+      ? `已清理 ${parts.join('、')}，释放 ${freed.toFixed(1)} MB`
+      : '没有需要清理的数据'
+    await loadTasks()
+  } catch (failure) {
+    taskPanel.error = failure.message
+  } finally {
+    taskPanel.busy = ''
+  }
 }
 
 async function deleteSelected() {

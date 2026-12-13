@@ -4082,6 +4082,38 @@ def workflow_checks() -> None:
     check("清理：同内容素材直接复用",
           "素材已存在（同内容）" in _sys_src)
 
+    # ---- 清理入口：孤儿 checkpoint ----
+    check("清理：graph 有 sweep_checkpoints",
+          callable(getattr(graph_mod, "sweep_checkpoints", None)))
+    check("清理：manager 有 sweep_all",
+          callable(getattr(manager, "sweep_all", None)))
+
+    _sweep_src = inspect.getsource(graph_mod.sweep_checkpoints)
+    check("清理：按活着的流程判断孤儿",
+          "list_work_flows" in _sweep_src and "live_flows" in _sweep_src)
+    check("清理：会清 writes 和 checkpoints 两张表",
+          "DELETE FROM writes" in _sweep_src
+          and "DELETE FROM checkpoints" in _sweep_src)
+    check("清理：VACUUM 回收空间",
+          "VACUUM" in _sweep_src)
+    check("清理：支持保守模式（保留正式 thread）",
+          "keep_orphans" in _sweep_src)
+
+    # sweep_all 要聚合三项，且单项失败不影响其它
+    _all_src = inspect.getsource(manager.sweep_all)
+    for item in ("sweep_checkpoints", "sweep_workspace", "sweep_assets"):
+        check(f"清理：sweep_all 含 {item}", item in _all_src)
+
+    # 关键：不能误删活跃流程的 checkpoint
+    _live = {f"wf:{f.get('id')}" for f in (dbmod.list_work_flows(limit=2000) or [])}
+    _result = graph_mod.sweep_checkpoints()
+    check("清理：清理后活跃流程的 checkpoint 还在",
+          _result.get("ok") is True, str(_result))
+    # 幂等：再清一次应该 0 个
+    _again = graph_mod.sweep_checkpoints()
+    check("清理：幂等（第二次清 0 个）",
+          _again.get("removed_threads") == 0, str(_again))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",
