@@ -1,0 +1,58 @@
+# 统一换行符：仓库内一律 LF，工作区按平台自动转换。
+#
+# 为什么需要：Windows 上编辑器会把文件存成 CRLF，而 git 没配 autocrlf 时
+# 会把「整个文件的行尾都变了」当成全文件改写——实测一次 18 行的改动
+# 显示成 388 行 diff，提交历史变得没法看。
+
+# 所有文本文件：入库 LF，检出时按平台
+* text=auto eol=lf
+
+# 明确的文本类型（有些编辑器不认识扩展名时会按二进制处理）
+*.py    text eol=lf
+*.md    text eol=lf
+*.js    text eol=lf
+*.mjs   text eol=lf
+*.cjs   text eol=lf
+*.ts    text eol=lf
+*.vue   text eol=lf
+*.css   text eol=lf
+*.html  text eol=lf
+*.json  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.toml  text eol=lf
+*.ini   text eol=lf
+*.txt   text eol=lf
+*.sh    text eol=lf
+*.ps1   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二进制文件：不要做任何转换（否则会损坏）
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.mp3   binary
+*.mp4   binary
+*.wav   binary
+*.m4a   binary
+*.ogg   binary
+*.flac  binary
+*.onnx  binary
+*.safetensors binary
+*.bin   binary
+*.db    binary
+*.exe   binary
+*.dll   binary
+*.so    binary
+*.dylib binary
+*.zip   binary
+*.gz    binary
+*.7z    binary
+
+# 锁文件：不参与语言统计，也不做合并
+package-lock.json  -diff linguist-generated
+pnpm-lock.yaml     -diff linguist-generated
