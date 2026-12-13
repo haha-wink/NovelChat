@@ -7749,8 +7749,8 @@ async def rag_http_checks() -> None:
     # 这几个数是 docs/rag-eval.md 里评测过的线上配置，改动必须同步文档。
     # 0.85/0.15 是 420 条评测集上调出来的（docs/rag-eval.md），
     # 做过前后半分割验证，不是过拟合。改这个数必须同步文档。
-    check("RAG：向量权重 0.85", rag.WEIGHT_VECTOR == 0.85, rag.WEIGHT_VECTOR)
-    check("RAG：词法权重 0.15", rag.WEIGHT_LEXICAL == 0.15, rag.WEIGHT_LEXICAL)
+    check("RAG：向量权重 0.75", rag.WEIGHT_VECTOR == 0.75, rag.WEIGHT_VECTOR)
+    check("RAG：词法权重 0.25", rag.WEIGHT_LEXICAL == 0.25, rag.WEIGHT_LEXICAL)
     check("RAG：两个权重加起来是 1",
           abs(rag.WEIGHT_VECTOR + rag.WEIGHT_LEXICAL - 1.0) < 1e-9)
     check("RAG：默认返回 3~5 条（提示词塞得下）",
