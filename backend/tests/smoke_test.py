@@ -4114,6 +4114,15 @@ def workflow_checks() -> None:
     check("清理：幂等（第二次清 0 个）",
           _again.get("removed_threads") == 0, str(_again))
 
+    # ---- 启动时自动清孤儿 checkpoint ----
+    _main_src = _Path2("backend/app/main.py").read_text(encoding="utf-8")
+    check("清理：启动时调 sweep_checkpoints",
+          "sweep_checkpoints" in _main_src, _main_src[:80])
+    check("清理：启动清理失败不阻止启动",
+          "清理工作流孤儿断点失败（已忽略）" in _main_src)
+    check("清理：清理放在 lifespan 里",
+          _main_src.index("sweep_checkpoints") > _main_src.index("async def lifespan"))
+
     # 审核指令解析
     check("工作流：认「通过」", manager.parse_review_command("通过")["decision"] == "approve")
     check("工作流：认「驳回 + 意见」",

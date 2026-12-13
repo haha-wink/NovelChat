@@ -148,6 +148,21 @@ async def lifespan(app: FastAPI):
             )
         except Exception:  # noqa: BLE001
             logger.exception("清理聊天图片失败（已忽略）")
+
+        # 清工作流的孤儿 checkpoint：流程删了但断点状态还在。
+        # 实测这类孤儿能占到 90%+（1037 个 thread 里 945 个没人用）。
+        # 放启动时做而不是定时任务：孤儿只会在「删流程」时产生，
+        # 而删流程是低频操作，启动时清一次就够，还省一个后台线程。
+        try:
+            from services.workflow import graph as workflow_graph
+
+            swept = workflow_graph.sweep_checkpoints()
+            if swept.get("removed_threads"):
+                logger.info("清理工作流孤儿断点：%d 个，释放 %.1f MB（当前 %.1f MB）",
+                            swept["removed_threads"], swept.get("freed_mb", 0),
+                            swept.get("size_mb", 0))
+        except Exception:  # noqa: BLE001 - 清理失败不能阻止启动
+            logger.exception("清理工作流孤儿断点失败（已忽略）")
         from services.ops import agent_log
 
         for book in interrupted:
