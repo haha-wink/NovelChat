@@ -73,9 +73,20 @@
 | 短期流水 | 逐轮对话原文 | 保留可回看，达阈值蒸馏进长期记忆 |
 | 工作记忆 | 工作模式的任务笔记 | 按 Agent 分栏，管理员可读全部 |
 
-- 混合检索：0.65×向量 + 0.35×BM25，按场景一致性加权（一致 ×1.30、不一致 ×0.85、摘要 ×1.05），设最低分阈值与召回预算，控制单次上下文成本。
+- **混合检索：0.75×向量 + 0.25×BM25**，块级分数按 `mix`（0.7×max + 0.3×mean）聚合；按场景一致性加权（一致 ×1.30、不一致 ×0.85、摘要 ×1.05），设最低分阈值与召回预算，控制单次上下文成本。
 - bge-small-zh-v1.5 本地嵌入（512 维），单次查询编码 < 200ms；向量后端不可用自动降级 BM25 词法检索。
 - 记忆清洗：先 dry-run 出报告再落库，改动后旧向量自动作废重建。
+
+**检索质量**（420 条评测集，见 [docs/rag-eval.md](docs/rag-eval.md)）：
+
+| 配置 | Top-3 召回 | R@1 |
+|---|---|---|
+| 不用 RAG | 0.543 | 0.190 |
+| 纯 BM25 | 0.960 | 0.867 |
+| 纯向量 | 0.886 | 0.621 |
+| **混合 0.75/0.25** | **0.976** | **0.874** |
+
+复跑：`python backend/tests/bench_rag.py --samples 210`
 
 ### 单轮对话状态图（LangGraph）
 
@@ -86,6 +97,9 @@ preprocess → classify → intent → observe → recall → plan → skill →
 - `verify` 做安全与语气复核：不安全内容整段替换，说教腔软化（「你应该」→「你可以」），危机回复缺求助提示时自动补上。
 - checkpoint 落 SQLite：流式生成中断后，前端带同一 `turn_id` + `resume=true` 从断点续跑，本轮已完成的部分不重做、不重复消耗调用。
 - 断点按天自动清理，保留期可配（`GRAPH_CHECKPOINT_RETENTION_DAYS`）。
+- **工作流断点**：每个环节一个 `interrupt` 停住，驳回只重跑当前节点（下游 checkpoint 保留）；
+  进程重启后从断点续跑。孤儿 checkpoint 在启动时自动清理（实测一次清 945 个、释放 18.7 MB）。
+  详见 [docs/workflow-resilience.md](docs/workflow-resilience.md)。
 
 ### 工作模式：多 Agent 协作
 
@@ -355,6 +369,9 @@ cd frontend; npm run build
 | [`docs/module-analysis.md`](docs/module-analysis.md) | 逐模块职责与三条主链路 |
 | [`docs/project-map.md`](docs/project-map.md) | 文件级地图：每个文件干什么 |
 | [`docs/manual-test.md`](docs/manual-test.md) | 人工验收清单 |
+| [`docs/rag-eval.md`](docs/rag-eval.md) | **RAG 检索量化评测**：420 条样本，四种配置对比，Top-3 召回 0.976 |
+| [`docs/workflow-resilience.md`](docs/workflow-resilience.md) | **LangGraph 断点续跑与降级**：两层状态、四层防线、成本量化 |
+| [`docs/skill-analysis.md`](docs/skill-analysis.md) | **Skill 体系分析**：特色、可复用性、复杂工程提效量化 |
 
 ## Roadmap（预留计划）
 
